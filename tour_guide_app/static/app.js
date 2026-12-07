@@ -703,6 +703,24 @@
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") stopSpeaking(); });
   }
 
+  async function resetFreshSession() {
+    state.visitedSet = new Set();
+    store.set("visitedIds", []);
+    updateMapExhibits();
+    renderExhibitList();
+    renderTourBar();
+    try {
+      const { ok, data } = await api("/api/robot/reset_pose", { method: "POST", body: {} });
+      if (ok && data && data.robot_state) {
+        state.trail = [];
+        if (mapRefs.trail) mapRefs.trail.setAttribute("points", "");
+        applyState(data.robot_state, { snap: true });
+      }
+    } catch {
+      /* ignore if backend reset is unavailable */
+    }
+  }
+
   async function init() {
     wire();
     setRadio("#lang-switch", "lang", state.lang);
@@ -723,6 +741,7 @@
       addSystem(t("net_error"), { warn: true });
     }
     applyI18n();
+    await resetFreshSession();
 
     const welcome = state.profile === "visually_impaired" ? t("welcome_vi") : state.profile === "kids" ? t("welcome_kids") : t("welcome");
     addBot(welcome, {});

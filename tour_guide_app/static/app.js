@@ -5,6 +5,7 @@
  *   POST /api/chat              conversation (Gemini / offline brain)
  *   GET  /api/robot/events      Server-Sent Events: live pose, arrivals, obstacles
  *   POST /api/robot/navigate | manual | stop | reset_pose
+ *   GET  /api/urls              local LAN HTTP & HTTPS endpoints for mobile QR connect
  * Voice: Web Speech API (SpeechRecognition needs HTTPS on phones; speechSynthesis works everywhere).
  */
 (() => {
@@ -59,8 +60,33 @@
       end_tour: "Încheie",
       tour_started: "Începem turul ghidat complet! Mergem spre primul exponat: ",
       tour_via_start: "Ne întoarcem întâi la START, apoi pornim spre primul exponat: ",
-      tour_completed: "🎉 Turul ghidat complet s-a încheiat și robotul a revenit la START! Poți pune orice întrebare suplimentară.",
+      tour_completed: "🎉 Turul ghidat complet s-a încheiat și robotul a revenit la START! Poți pune orice întrebare suplimentară sau poți încerca Quiz-ul muzeului.",
       tour_ended: "Turul ghidat a fost încheiat.",
+      explored_count: "Explorate: {cur}/{tot}",
+      quiz_btn: "🎯 Quiz",
+      quiz_start_cta: "🎯 Pornește Quiz-ul (3 întrebări)",
+      quiz_title: "Quiz de patrimoniu",
+      quiz_q_of: "Întrebarea {cur} din {tot}",
+      quiz_score: "Scor: {score}/{tot}",
+      quiz_correct: "✓ Corect! ",
+      quiz_wrong: "✗ Nu chiar. ",
+      quiz_next: "Următoarea întrebare →",
+      quiz_finish: "Vezi rezultatul 🏆",
+      quiz_replay: "🔄 Joacă din nou",
+      quiz_rank_3: "Maestru al Patrimoniului Bucovinei",
+      quiz_rank_2: "Explorator al Muzeului",
+      quiz_rank_1: "Ucenic Curios",
+      quiz_done_msg: "Ai obținut {score} din {tot} puncte la quiz-ul muzeului! Titlu obținut: {rank}.",
+      qr_btn: "📱 Telefon / QR",
+      qr_title: "Conectare rapidă de pe telefon",
+      qr_sub: "Scanează codul QR cu camera telefonului conectat la același Wi-Fi.",
+      qr_https_tab: "🔒 HTTPS (cu microfon)",
+      qr_http_tab: "🌐 HTTP (fără microfon)",
+      qr_copy: "Copiază",
+      qr_copied: "Link-ul a fost copiat!",
+      qr_https_tip: "Recomandat pentru comenzi vocale: la prima deschidere apasă «Avansat / Advanced → Continuă» pentru certificatul local.",
+      qr_http_warn: "Serverul rulează momentan fără HTTPS: pe telefon va funcționa chat-ul scris, harta și vocea robotului, dar microfonul cere HTTPS.",
+      qr_no_url: "Nu s-a detectat o adresă de rețea locală.",
       actions: { FWD: "înainte", BACK: "înapoi", LEFT: "lateral stânga", RIGHT: "lateral dreapta", ROT_L: "rotire stânga", ROT_R: "rotire dreapta" },
       profiles: { standard: "Standard", visually_impaired: "Nevăzători", kids: "Copii" },
     },
@@ -111,11 +137,335 @@
       end_tour: "End",
       tour_started: "Starting the full guided tour! Heading to the first exhibit: ",
       tour_via_start: "Returning to START first, then heading to the first exhibit: ",
-      tour_completed: "🎉 Full guided tour completed and the robot is back at START! Feel free to ask any additional questions.",
+      tour_completed: "🎉 Full guided tour completed and the robot is back at START! Feel free to ask any questions or try the Museum Quiz.",
       tour_ended: "Guided tour ended.",
+      explored_count: "Explored: {cur}/{tot}",
+      quiz_btn: "🎯 Quiz",
+      quiz_start_cta: "🎯 Start Museum Quiz (3 questions)",
+      quiz_title: "Heritage Quiz",
+      quiz_q_of: "Question {cur} of {tot}",
+      quiz_score: "Score: {score}/{tot}",
+      quiz_correct: "✓ Correct! ",
+      quiz_wrong: "✗ Not quite. ",
+      quiz_next: "Next question →",
+      quiz_finish: "See result 🏆",
+      quiz_replay: "🔄 Play again",
+      quiz_rank_3: "Bukovina Heritage Master",
+      quiz_rank_2: "Museum Explorer",
+      quiz_rank_1: "Curious Apprentice",
+      quiz_done_msg: "You scored {score} out of {tot} on the museum quiz! Rank earned: {rank}.",
+      qr_btn: "📱 Phone / QR",
+      qr_title: "Quick connect from your phone",
+      qr_sub: "Scan the QR code with your phone camera on the same Wi-Fi network.",
+      qr_https_tab: "🔒 HTTPS (with mic)",
+      qr_http_tab: "🌐 HTTP (no mic)",
+      qr_copy: "Copy",
+      qr_copied: "Link copied!",
+      qr_https_tip: "Recommended for voice commands: on first open tap «Advanced → Proceed» to accept the local certificate.",
+      qr_http_warn: "Server is currently running without HTTPS: chat, map and robot voice work on mobile, but microphone input requires HTTPS.",
+      qr_no_url: "No local network address detected.",
       actions: { FWD: "forward", BACK: "backward", LEFT: "strafe left", RIGHT: "strafe right", ROT_L: "rotate left", ROT_R: "rotate right" },
       profiles: { standard: "Standard", visually_impaired: "Low vision", kids: "Kids" },
     },
+  };
+
+  // --------------------------------------------------------- Minimal Local QR Code Generator (Byte Mode, ECC-L, Auto v1-v10)
+  const QR = (() => {
+    const EXP = new Uint8Array(512);
+    const LOG = new Uint8Array(256);
+    let x = 1;
+    for (let i = 0; i < 255; i++) {
+      EXP[i] = x;
+      LOG[x] = i;
+      x = (x << 1) ^ (x & 128 ? 0x11d : 0);
+    }
+    for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+
+    const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]);
+
+    function rsGenerator(deg) {
+      let poly = [1];
+      for (let i = 0; i < deg; i++) {
+        const next = new Array(poly.length + 1).fill(0);
+        const factor = EXP[i];
+        for (let j = 0; j < poly.length; j++) {
+          next[j] ^= poly[j];
+          next[j + 1] ^= gfMul(poly[j], factor);
+        }
+        poly = next;
+      }
+      return poly;
+    }
+
+    function rsRemainder(data, ecLen) {
+      const gen = rsGenerator(ecLen);
+      const res = new Uint8Array(ecLen);
+      for (let i = 0; i < data.length; i++) {
+        const factor = data[i] ^ res[0];
+        res.copyWithin(0, 1);
+        res[ecLen - 1] = 0;
+        if (factor !== 0) {
+          for (let j = 0; j < ecLen; j++) res[j] ^= gfMul(gen[j + 1], factor);
+        }
+      }
+      return res;
+    }
+
+    // [version, totalCodewords, ecCodewordsPerBlock, numBlocks, alignCoords]
+    const VERSIONS = [
+      null,
+      [1, 26, 7, 1, []],
+      [2, 44, 10, 1, [6, 18]],
+      [3, 70, 15, 1, [6, 22]],
+      [4, 100, 20, 1, [6, 26]],
+      [5, 134, 26, 1, [6, 30]],
+      [6, 172, 18, 2, [6, 34]],
+      [7, 196, 20, 2, [6, 22, 38]],
+      [8, 242, 24, 2, [6, 24, 42]],
+      [9, 292, 30, 2, [6, 26, 46]],
+      [10, 346, 18, 4, [6, 28, 50]],
+    ];
+
+    function encode(text) {
+      const bytes = new TextEncoder().encode(text);
+      let spec = null;
+      for (let v = 1; v < VERSIONS.length; v++) {
+        const s = VERSIONS[v];
+        const dataCap = s[1] - s[2] * s[3];
+        const headerBits = v >= 10 ? 20 : 12;
+        if (bytes.length * 8 + headerBits <= dataCap * 8) {
+          spec = s;
+          break;
+        }
+      }
+      if (!spec) throw new Error("URL too long for QR");
+      const [ver, totalCw, ecPerBlock, blocks, align] = spec;
+      const dataCw = totalCw - ecPerBlock * blocks;
+
+      const bits = [];
+      const pushBits = (val, len) => {
+        for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
+      };
+      pushBits(0b0100, 4); // Byte mode
+      pushBits(bytes.length, ver >= 10 ? 16 : 8);
+      bytes.forEach((b) => pushBits(b, 8));
+      pushBits(0, Math.min(4, dataCw * 8 - bits.length));
+      while (bits.length % 8 !== 0) bits.push(0);
+
+      const codewords = [];
+      for (let i = 0; i < bits.length; i += 8) {
+        let b = 0;
+        for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+        codewords.push(b);
+      }
+      const pads = [0xec, 0x11];
+      let pi = 0;
+      while (codewords.length < dataCw) codewords.push(pads[pi++ % 2]);
+
+      const shortBlocks = blocks - (dataCw % blocks);
+      const shortLen = Math.floor(dataCw / blocks);
+      const dataBlocks = [];
+      const ecBlocks = [];
+      let offset = 0;
+      for (let b = 0; b < blocks; b++) {
+        const len = shortLen + (b >= shortBlocks ? 1 : 0);
+        const slice = codewords.slice(offset, offset + len);
+        offset += len;
+        dataBlocks.push(slice);
+        ecBlocks.push(rsRemainder(slice, ecPerBlock));
+      }
+
+      const finalCw = [];
+      const maxDataLen = shortLen + (shortBlocks < blocks ? 1 : 0);
+      for (let i = 0; i < maxDataLen; i++) {
+        for (let b = 0; b < blocks; b++) if (i < dataBlocks[b].length) finalCw.push(dataBlocks[b][i]);
+      }
+      for (let i = 0; i < ecPerBlock; i++) {
+        for (let b = 0; b < blocks; b++) finalCw.push(ecBlocks[b][i]);
+      }
+
+      const size = ver * 4 + 17;
+      const grid = Array.from({ length: size }, () => new Int8Array(size)); // 0 empty, 1 light, 2 dark
+      const fnMask = Array.from({ length: size }, () => new Uint8Array(size));
+
+      const setFn = (r, c, dark) => {
+        if (r >= 0 && r < size && c >= 0 && c < size) {
+          grid[r][c] = dark ? 2 : 1;
+          fnMask[r][c] = 1;
+        }
+      };
+
+      const drawFinder = (r0, c0) => {
+        for (let dr = -1; dr <= 7; dr++) {
+          for (let dc = -1; dc <= 7; dc++) {
+            const in7 = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+            const dark = in7 && (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+            setFn(r0 + dr, c0 + dc, dark);
+          }
+        }
+      };
+      drawFinder(0, 0);
+      drawFinder(0, size - 7);
+      drawFinder(size - 7, 0);
+
+      for (let i = 8; i < size - 8; i++) {
+        setFn(6, i, i % 2 === 0);
+        setFn(i, 6, i % 2 === 0);
+      }
+
+      for (const r of align) {
+        for (const c of align) {
+          if (fnMask[r][c]) continue;
+          for (let dr = -2; dr <= 2; dr++) {
+            for (let dc = -2; dc <= 2; dc++) {
+              setFn(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+            }
+          }
+        }
+      }
+
+      // Reserve format info (mask 0 + ECC L => 15-bit format code 0x77c4)
+      const fmtBits = 0x77c4;
+      for (let i = 0; i < 15; i++) {
+        const dark = ((fmtBits >>> i) & 1) === 1;
+        if (i < 6) setFn(i, 8, dark);
+        else if (i < 8) setFn(i + 1, 8, dark);
+        else setFn(size - 15 + i, 8, dark);
+
+        if (i < 8) setFn(8, size - 1 - i, dark);
+        else if (i < 9) setFn(8, 15 - i, dark);
+        else setFn(8, 14 - i, dark);
+      }
+      setFn(size - 8, 8, true);
+
+      // Place data bits with mask pattern 0: (r + c) % 2 === 0
+      let bitIdx = 0;
+      const totalBits = finalCw.length * 8;
+      let dir = -1;
+      for (let right = size - 1; right >= 1; right -= 2) {
+        if (right === 6) right = 5;
+        for (let step = 0; step < size; step++) {
+          const r = dir === -1 ? size - 1 - step : step;
+          for (let dx = 0; dx < 2; dx++) {
+            const c = right - dx;
+            if (fnMask[r][c]) continue;
+            let bit = 0;
+            if (bitIdx < totalBits) {
+              bit = (finalCw[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1;
+              bitIdx++;
+            }
+            if ((r + c) % 2 === 0) bit ^= 1;
+            grid[r][c] = bit ? 2 : 1;
+          }
+        }
+        dir = -dir;
+      }
+
+      return { size, grid };
+    }
+
+    function toSvg(text) {
+      const { size, grid } = encode(text);
+      const pad = 4;
+      const dim = size + pad * 2;
+      const rects = [];
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          if (grid[r][c] === 2) rects.push(`M${c + pad},${r + pad}h1v1h-1z`);
+        }
+      }
+      const ns = "http://www.w3.org/2000/svg";
+      const s = document.createElementNS(ns, "svg");
+      s.setAttribute("viewBox", `0 0 ${dim} ${dim}`);
+      s.setAttribute("shape-rendering", "crispEdges");
+      s.setAttribute("role", "img");
+      s.setAttribute("aria-label", text);
+      const bg = document.createElementNS(ns, "rect");
+      bg.setAttribute("width", String(dim));
+      bg.setAttribute("height", String(dim));
+      bg.setAttribute("fill", "#ffffff");
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", rects.join(""));
+      path.setAttribute("fill", "#0f172a");
+      s.append(bg, path);
+      return s;
+    }
+
+    return { toSvg };
+  })();
+
+  // --------------------------------------------------------- verified heritage quiz
+  const QUIZ_QUESTIONS = {
+    ro: [
+      {
+        exhibit_id: "spada_stefan",
+        q: "Cum este decorat mânerul spadei de ceremonie a lui Ștefan cel Mare?",
+        options: [
+          "Îmbrăcat în fir de argint aurit",
+          "Sculptat în lemn de stejar",
+          "Încrustat cu pietre de chihlimbar",
+        ],
+        answer: 0,
+        explain: "Replica de la sfârșitul secolului al XV-lea are lama din oțel forjat și mânerul îmbrăcat în fir de argint aurit.",
+      },
+      {
+        exhibit_id: "ceramica_marginea",
+        q: "Cum se obține culoarea neagră metalizată a ceramicii de Marginea?",
+        options: [
+          "Prin vopsire cu smalț negru după coacere",
+          "Prin ardere reducătoare (înăbușită, fără oxigen)",
+          "Prin scufundare în ulei mineral fierbinte",
+        ],
+        answer: 1,
+        explain: "Nu se folosește vopsea: culoarea provine din arderea înăbușită, fără oxigen, în cuptoare tradiționale.",
+      },
+      {
+        exhibit_id: "oua_incondeiate",
+        q: "Ce instrument tradițional se folosește la trasarea motivelor cu ceară pe ouăle încondeiate?",
+        options: [
+          "Chișița",
+          "Dalta de lemn",
+          "Pensula de păr de cal",
+        ],
+        answer: 0,
+        explain: "În tehnica «închistririi», ceara de albine topită se aplică cu chișița între băile succesive de culoare.",
+      },
+    ],
+    en: [
+      {
+        exhibit_id: "spada_stefan",
+        q: "How is the hilt of Stephen the Great's ceremonial sword decorated?",
+        options: [
+          "Wrapped in gilded silver wire",
+          "Carved from oak wood",
+          "Inlaid with amber stones",
+        ],
+        answer: 0,
+        explain: "The late 15th-century replica features a forged steel blade and a hilt wrapped in gilded silver wire.",
+      },
+      {
+        exhibit_id: "ceramica_marginea",
+        q: "How is the metallic black color of Marginea pottery achieved?",
+        options: [
+          "Painted with black glaze after firing",
+          "Oxygen-free reduction firing in traditional kilns",
+          "Dipped in hot mineral oil",
+        ],
+        answer: 1,
+        explain: "No paint is used: the metallic black finish comes from smothered, oxygen-free reduction firing.",
+      },
+      {
+        exhibit_id: "oua_incondeiate",
+        q: "Which traditional tool is used to apply melted beeswax onto Bukovina decorated eggs?",
+        options: [
+          "The chișița (wax stylus)",
+          "A wooden chisel",
+          "A horsehair brush",
+        ],
+        answer: 0,
+        explain: "In the «închistrire» resist technique, melted beeswax is drawn with a chișița between dye baths.",
+      },
+    ],
   };
 
   // --------------------------------------------------------- exhibit visual media
@@ -273,6 +623,7 @@
     profile: store.get("profile", "standard"),
     autoSpeak: store.get("autoSpeak", true),
     captionsOpen: store.get("captionsOpen", true),
+    visitedSet: new Set(store.get("visitedIds", [])),
     sessionId: store.get("sessionId", null),
     config: null,
     exhibits: [],
@@ -287,6 +638,7 @@
     tour: { active: false, index: 0, phase: "idle" }, // phase: idle | moving | presenting | returning | paused
     returningHome: false,
     urls: null,
+    qrScheme: "https",
     sending: false,
     openExhibitId: null,
     caption: { mode: "idle", text: "", wordStart: -1, wordEnd: -1 },
@@ -315,6 +667,15 @@
     return node;
   };
 
+  function markVisited(exhibitId) {
+    if (!exhibitId || state.visitedSet.has(exhibitId)) return;
+    state.visitedSet.add(exhibitId);
+    store.set("visitedIds", Array.from(state.visitedSet));
+    updateMapExhibits();
+    renderExhibitList();
+    renderTourBar();
+  }
+
   // ------------------------------------------------------------------- api
   async function api(path, { method = "GET", body } = {}) {
     const res = await fetch(path, {
@@ -325,6 +686,177 @@
     let data = null;
     try { data = await res.json(); } catch { /* empty body */ }
     return { ok: res.ok, status: res.status, data };
+  }
+
+  // --------------------------------------------------------- QR Connect Modal
+  function ensureQrModal() {
+    if (!$("#qr-trigger-btn")) {
+      const conn = $("#conn");
+      const btn = el("button", {
+        type: "button",
+        id: "qr-trigger-btn",
+        class: "qr-trigger-btn",
+        onclick: openQrModal,
+      }, t("qr_btn"));
+      if (conn && conn.parentNode) {
+        conn.parentNode.insertBefore(btn, conn);
+      }
+    }
+
+    if (!$("#qr-dialog")) {
+      const dlg = el("dialog", {
+        id: "qr-dialog",
+        class: "qr-dialog",
+        "aria-labelledby": "qr-modal-title",
+      },
+        el("div", { class: "qr-modal-body" },
+          el("div", { class: "qr-modal-head" },
+            el("div", {},
+              el("h2", { id: "qr-modal-title" }, t("qr_title")),
+              el("p", { id: "qr-modal-sub", class: "qr-modal-sub" }, t("qr_sub"))
+            ),
+            el("button", {
+              type: "button",
+              id: "qr-close-btn",
+              class: "ghost",
+              onclick: closeQrModal,
+            }, t("close"))
+          ),
+          el("div", { class: "qr-scheme-tabs" },
+            el("button", {
+              type: "button",
+              id: "qr-tab-https",
+              class: "qr-scheme-btn",
+              "aria-pressed": "true",
+              onclick: () => { state.qrScheme = "https"; renderQrModal(); },
+            }, t("qr_https_tab")),
+            el("button", {
+              type: "button",
+              id: "qr-tab-http",
+              class: "qr-scheme-btn",
+              "aria-pressed": "false",
+              onclick: () => { state.qrScheme = "http"; renderQrModal(); },
+            }, t("qr_http_tab"))
+          ),
+          el("div", { id: "qr-canvas-box", class: "qr-canvas-box" }),
+          el("div", { class: "qr-url-row" },
+            el("input", {
+              type: "text",
+              id: "qr-url-input",
+              class: "qr-url-input",
+              readonly: "",
+              onclick: (e) => e.target.select(),
+            }),
+            el("button", {
+              type: "button",
+              id: "qr-copy-btn",
+              class: "primary",
+              onclick: async () => {
+                const val = $("#qr-url-input")?.value;
+                if (!val) return;
+                try {
+                  await navigator.clipboard.writeText(val);
+                  toast(t("qr_copied"));
+                } catch {
+                  $("#qr-url-input")?.select();
+                  document.execCommand?.("copy");
+                  toast(t("qr_copied"));
+                }
+              },
+            }, t("qr_copy"))
+          ),
+          el("p", { id: "qr-note", class: "qr-note" })
+        )
+      );
+      dlg.addEventListener("click", (e) => { if (e.target.id === "qr-dialog") closeQrModal(); });
+      document.body.append(dlg);
+    }
+  }
+
+  function resolveUrlLists() {
+    const httpsList = (state.urls && Array.isArray(state.urls.https) && state.urls.https.length)
+      ? state.urls.https
+      : (window.location.protocol === "https:" ? [window.location.origin] : []);
+    const httpList = (state.urls && Array.isArray(state.urls.http) && state.urls.http.length)
+      ? state.urls.http
+      : (window.location.protocol === "http:" ? [window.location.origin] : []);
+    return { httpsList, httpList };
+  }
+
+  function renderQrModal() {
+    const trigger = $("#qr-trigger-btn");
+    if (trigger) trigger.textContent = t("qr_btn");
+
+    const dlg = $("#qr-dialog");
+    if (!dlg) return;
+
+    $("#qr-modal-title").textContent = t("qr_title");
+    $("#qr-modal-sub").textContent = t("qr_sub");
+    $("#qr-close-btn").textContent = t("close");
+    $("#qr-copy-btn").textContent = t("qr_copy");
+
+    const { httpsList, httpList } = resolveUrlLists();
+    const hasHttps = httpsList.length > 0;
+    const hasHttp = httpList.length > 0;
+
+    if (state.qrScheme === "https" && !hasHttps && hasHttp) state.qrScheme = "http";
+    if (state.qrScheme === "http" && !hasHttp && hasHttps) state.qrScheme = "https";
+
+    const tabHttps = $("#qr-tab-https");
+    const tabHttp = $("#qr-tab-http");
+    tabHttps.textContent = t("qr_https_tab");
+    tabHttp.textContent = t("qr_http_tab");
+    tabHttps.disabled = !hasHttps;
+    tabHttp.disabled = !hasHttp;
+    tabHttps.setAttribute("aria-pressed", String(state.qrScheme === "https"));
+    tabHttp.setAttribute("aria-pressed", String(state.qrScheme === "http"));
+
+    const activeUrl = state.qrScheme === "https" ? (httpsList[0] || "") : (httpList[0] || "");
+    const input = $("#qr-url-input");
+    const box = $("#qr-canvas-box");
+    const note = $("#qr-note");
+
+    input.value = activeUrl;
+    box.replaceChildren();
+    if (activeUrl) {
+      try {
+        box.append(QR.toSvg(activeUrl));
+      } catch {
+        box.textContent = activeUrl;
+      }
+    } else {
+      box.textContent = t("qr_no_url");
+    }
+
+    if (state.qrScheme === "https" && hasHttps) {
+      note.className = "qr-note";
+      note.textContent = t("qr_https_tip");
+    } else {
+      note.className = "qr-note warn";
+      note.textContent = t("qr_http_warn");
+    }
+  }
+
+  async function openQrModal() {
+    ensureQrModal();
+    if (!state.urls) {
+      const { data } = await api("/api/urls").catch(() => ({ data: null }));
+      state.urls = data;
+    }
+    const { httpsList } = resolveUrlLists();
+    state.qrScheme = httpsList.length ? "https" : "http";
+    renderQrModal();
+    const dlg = $("#qr-dialog");
+    if (!dlg.open) {
+      if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
+    }
+  }
+
+  function closeQrModal() {
+    const dlg = $("#qr-dialog");
+    if (dlg && dlg.open) {
+      if (typeof dlg.close === "function") dlg.close(); else dlg.removeAttribute("open");
+    }
   }
 
   // --------------------------------------------------------- live captions UI
@@ -453,6 +985,7 @@
     renderStatus();
     updateConn();
     updateCaptionUI();
+    renderQrModal();
   }
 
   function setRadio(groupSel, attr, value) {
@@ -504,10 +1037,11 @@
     scrollChat();
   }
 
-  function addBot(text, { source, lang, exhibit = null } = {}) {
+  function addBot(text, { source, lang, exhibit = null, extraBtn = null } = {}) {
     const meta = el("div", { class: "meta" },
       el("button", { type: "button", onclick: () => speak(text, { force: true, lang }) }, "🔊 " + t("replay")),
       exhibit ? el("button", { type: "button", onclick: () => openExhibit(exhibit.id) }, "📄 " + t("details_btn")) : null,
+      extraBtn || null,
       source === "offline" ? el("span", {}, "· " + t("offline_mode")) : null);
 
     if (exhibit) {
@@ -550,6 +1084,109 @@
     });
     chips.push(t("turn_chip"));
     chips.forEach((c) => box.append(el("button", { type: "button", onclick: () => sendMessage(c) }, c)));
+  }
+
+  // -------------------------------------------------------- interactive quiz
+  function startQuiz() {
+    const questions = QUIZ_QUESTIONS[state.lang] || QUIZ_QUESTIONS.ro;
+    if (!questions.length) return;
+    stopSpeaking();
+
+    let idx = 0;
+    let score = 0;
+    const container = el("div", { class: "quiz-card" });
+    const li = el("li", { class: "msg bot" }, container);
+    messages().append(li);
+    scrollChat();
+
+    const renderQuestion = () => {
+      const item = questions[idx];
+      const keys = ["A", "B", "C", "D"];
+      let answered = false;
+
+      const feedbackBox = el("div", { class: "quiz-feedback", hidden: "" });
+      const nextBtn = el("button", {
+        type: "button",
+        class: "primary",
+        hidden: "",
+        onclick: () => {
+          idx++;
+          if (idx < questions.length) renderQuestion();
+          else renderResult();
+        },
+      }, idx < questions.length - 1 ? t("quiz_next") : t("quiz_finish"));
+
+      const optButtons = item.options.map((optText, optIdx) => {
+        const btn = el("button", {
+          type: "button",
+          class: "quiz-opt",
+          onclick: () => {
+            if (answered) return;
+            answered = true;
+            const isCorrect = optIdx === item.answer;
+            if (isCorrect) score++;
+
+            optButtons.forEach((b, bi) => {
+              b.disabled = true;
+              if (bi === item.answer) b.classList.add("is-correct");
+              else if (bi === optIdx && !isCorrect) b.classList.add("is-wrong");
+            });
+
+            const prefix = isCorrect ? t("quiz_correct") : t("quiz_wrong");
+            feedbackBox.classList.add(isCorrect ? "ok" : "bad");
+            feedbackBox.textContent = prefix + item.explain;
+            feedbackBox.hidden = false;
+            nextBtn.hidden = false;
+            scrollChat();
+            speak(prefix + item.explain, { force: state.profile === "visually_impaired" });
+          },
+        },
+          el("span", { class: "quiz-opt-key" }, keys[optIdx] || String(optIdx + 1)),
+          el("span", {}, optText)
+        );
+        return btn;
+      });
+
+      container.replaceChildren(
+        el("div", { class: "quiz-header" },
+          el("span", {}, `🎯 ${t("quiz_title")} · ${t("quiz_q_of").replace("{cur}", String(idx + 1)).replace("{tot}", String(questions.length))}`),
+          el("span", {}, t("quiz_score").replace("{score}", String(score)).replace("{tot}", String(questions.length)))
+        ),
+        el("p", { class: "quiz-question" }, item.q),
+        el("div", { class: "quiz-options" }, ...optButtons),
+        feedbackBox,
+        el("div", { class: "quiz-footer" }, nextBtn)
+      );
+      scrollChat();
+      speak(item.q);
+    };
+
+    const renderResult = () => {
+      const rank = score === questions.length
+        ? t("quiz_rank_3")
+        : score >= 2
+          ? t("quiz_rank_2")
+          : t("quiz_rank_1");
+      const summary = t("quiz_done_msg")
+        .replace("{score}", String(score))
+        .replace("{tot}", String(questions.length))
+        .replace("{rank}", rank);
+
+      container.replaceChildren(
+        el("div", { class: "quiz-summary" },
+          el("span", { class: "quiz-score-badge" }, `🏆 ${t("quiz_score").replace("{score}", String(score)).replace("{tot}", String(questions.length))} · ${rank}`),
+          el("p", { class: "quiz-question" }, summary),
+          el("div", { class: "meta" },
+            el("button", { type: "button", onclick: () => speak(summary, { force: true }) }, "🔊 " + t("replay")),
+            el("button", { type: "button", onclick: startQuiz }, t("quiz_replay"))
+          )
+        )
+      );
+      scrollChat();
+      speak(summary);
+    };
+
+    renderQuestion();
   }
 
   async function sendMessage(text) {
@@ -1033,7 +1670,20 @@
     );
     map.append(robot);
     mapRefs.robot = robot;
+    updateMapExhibits();
     drawRobot(state.pose, { addTrail: false });
+  }
+
+  function updateMapExhibits() {
+    if (!mapRefs.exhibits) return;
+    state.exhibits.forEach((e, i) => {
+      const g = mapRefs.exhibits.get(e.id);
+      if (!g) return;
+      const visited = state.visitedSet.has(e.id);
+      g.classList.toggle("visited", visited);
+      const num = g.querySelector(".num");
+      if (num) num.textContent = visited ? "✓" : String(i + 1);
+    });
   }
 
   function drawRobot(pose, { addTrail = true } = {}) {
@@ -1070,8 +1720,15 @@
     const box = $("#exhibit-list");
     box.replaceChildren();
     state.exhibits.forEach((e, i) => {
-      box.append(el("button", { type: "button", onclick: () => openExhibit(e.id) },
-        el("span", { class: "n", "aria-hidden": "true" }, String(i + 1)), el("span", { class: "t" }, e.name)));
+      const visited = state.visitedSet.has(e.id);
+      box.append(el("button", {
+        type: "button",
+        class: visited ? "is-visited" : null,
+        onclick: () => openExhibit(e.id),
+      },
+        el("span", { class: "n", "aria-hidden": "true" }, visited ? "✓" : String(i + 1)),
+        el("span", { class: "t" }, e.name)
+      ));
     });
   }
 
@@ -1174,13 +1831,22 @@
     if (!total) return;
 
     if (!state.tour.active) {
+      const exploredCount = state.exhibits.filter((e) => state.visitedSet.has(e.id)).length;
       const row = el("div", { class: "tour-idle-row" },
         el("button", {
           type: "button",
           class: "tour-start-btn",
           disabled: state.returningHome ? "" : null,
           onclick: startGuidedTour,
-        }, `${t("start_tour")} (1 → ${total})`)
+        }, `${t("start_tour")} (1 → ${total})`),
+        el("button", {
+          type: "button",
+          class: "tour-quiz-btn",
+          onclick: startQuiz,
+        }, t("quiz_btn")),
+        el("span", { class: "tour-progress-pill" },
+          t("explored_count").replace("{cur}", String(exploredCount)).replace("{tot}", String(total))
+        )
       );
       if (!isAtStart(12) || state.returningHome) {
         row.append(
@@ -1322,6 +1988,7 @@
 
   async function handleTourArrival(exhibitId) {
     if (!state.tour.active) return;
+    markVisited(exhibitId);
     state.tour.phase = "presenting";
     renderTourBar();
     try {
@@ -1343,7 +2010,9 @@
     drawRoute(null);
     if (returned) {
       const doneMsg = t("tour_completed");
-      addBot(doneMsg, {});
+      addBot(doneMsg, {
+        extraBtn: el("button", { type: "button", onclick: startQuiz }, t("quiz_start_cta")),
+      });
       speak(doneMsg);
     }
   }
@@ -1456,6 +2125,8 @@
         return;
       case "arrived": {
         const mine = isMine();
+        const arrivedId = (ev.state && ev.state.target_exhibit_id) || (state.myPlan && state.myPlan.target);
+        if (arrivedId) markVisited(arrivedId);
         recordFinishedPlan(ev);
         state.myPlan = null;
         applyState(ev.state); setTransient("arrived", t("arrived"));
@@ -1563,7 +2234,7 @@
   async function navigateTo(id) {
     const data = await robotCall("/api/robot/navigate", { exhibit_id: id });
     if (!data) return;
-    if (data.already_there) { toast(t("already")); speak(t("already")); }
+    if (data.already_there) { markVisited(id); toast(t("already")); speak(t("already")); }
     else { const m = t("going_to") + exhibitName(id); toast(m); speak(m); }
   }
 
@@ -1609,6 +2280,7 @@
   async function openExhibit(id) {
     try {
       const ex = await fillSheet(id);
+      markVisited(id);
       state.openExhibitId = id;
       const dlg = $("#exhibit-sheet");
       if (!dlg.open) {
@@ -1666,6 +2338,7 @@
 
   async function init() {
     ensureCaptionPanel();
+    ensureQrModal();
     wire();
     setRadio("#lang-switch", "lang", state.lang);
     setRadio("#profile-switch", "profile", state.profile);

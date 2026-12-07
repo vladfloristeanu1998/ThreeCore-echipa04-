@@ -1,0 +1,54 @@
+{
+  "muzeu": {
+    "nume": "Muzeul Național al Bucovinei — Expoziția Digitală ThreeCore",
+    "punct_start": { "x": 0, "y": 0, "orientare_grade": 0 },
+    "unitate_masura": "cm"
+  },
+  "exponate": [
+    {
+      "id": "spada_stefan",
+      "nume": "Spada de ceremonie a lui Ștefan cel Mare (Replică)",
+      "categorie": "Patrimoniu material — Istorie medievală",
+      "coords_cm": { "x": 0, "y": 100 },
+      "sursa_oficiala": "Muzeul Național al Bucovinei (Suceava) & Baza de date cIMeC / Europeana",
+      "descriere_vizitator": "Replică fidelă a spadei de ceremonie de la sfârșitul secolului al XV-lea, realizată din oțel forjat, cu mâner îmbrăcat în fir de argint aurit. Pe lamă este gravată inscripția slavonă «Io Ștefan Voievod, Domn al Țării Moldovei».",
+      "descriere_nevazatori": "Exponatul este o spadă medievală lungă de aproximativ 125 de centimetri, cu lamă dreaptă cu două tăișuri și gardă dreaptă în formă de cruce. Mânerul cilindric are o textură fină, striată din fir metalic împletit, iar butonul din capăt are forma unui medalion rotund.",
+      "descriere_copii": "Aceasta este sabia de ceremonie a domnitorului Ștefan cel Mare! Este aproape la fel de înaltă ca un copil de clasa a doua și are numele domnitorului gravat chiar pe lama ei strălucitoare.",
+      "fapte_verificate": [
+        "Originalul spadei se păstrează la Muzeul Topkapî din Istanbul.",
+        "Replica a fost dăruită României și este expusă la Muzeul Național al Bucovinei din Suceava.",
+        "Lungimea totală a piesei este de circa 125 cm."
+      ]
+    },
+    {
+      "id": "ceramica_marginea",
+      "nume": "Ceramica neagră de Marginea",
+      "categorie": "Patrimoniu material și imaterial — Meșteșug tradițional",
+      "coords_cm": { "x": 100, "y": 100 },
+      "sursa_oficiala": "Muzeul Național al Bucovinei — Secția de Etnografie & Inventarul Național al Patrimoniului Cultural Imaterial",
+      "descriere_vizitator": "Vase ceramice realizate în centrul de olărit Marginea (județul Suceava), atestat documentar din secolul al XVI-lea. Culoarea neagră metalizată este obținută fără vopsea, prin ardere reducătoare (înăbușită, fără oxigen) în cuptoare tradiționale.",
+      "descriere_nevazatori": "Vasul are o suprafață netedă, rece și ușor lucioasă, pe care se simt la atingere linii fine adâncite în lut. Aceste modele geometrice sunt trasate prin lustruire cu o piatră de râu înainte ca lutul să fie ars în cuptor.",
+      "descriere_copii": "Oalele de la Marginea devin negre ca abanosul printr-un truc magic al olarilor: la finalul coacerii, cuptorul este astupat complet cu lut și pământ ca să nu mai intre aer, iar fumul pătrunde adânc în pereții vasului!",
+      "fapte_verificate": [
+        "Culoarea neagră provine exclusiv din arderea fără oxigen (reducătoare), nu din pigmenți chimici.",
+        "Decorul este realizat prin lustruirea lutului crud cu o piatră de râu (cremene).",
+        "Meșteșugul continuă o tehnică de ardere de tradiție dacică."
+      ]
+    },
+    {
+      "id": "oua_incondeiate",
+      "nume": "Ouăle încondeiate din Bucovina",
+      "categorie": "Patrimoniu imaterial — Artă populară",
+      "coords_cm": { "x": 100, "y": 0 },
+      "sursa_oficiala": "Muzeul Național al Bucovinei — Colecția de Artă Populară & Europeana Collections",
+      "descriere_vizitator": "Piese de artă populară realizate prin tehnica «închistririi» cu ceară de albine topită, aplicată cu ajutorul chișiței. Motivele geometrice tradiționale — precum «calea rătăcită», «spicul grâului» sau «crucea paștelui» — sunt protejate succesiv cu ceară între băile de culoare.",
+      "descriere_nevazatori": "Exponatul este un ou fragil acoperit cu o rețea densă de linii geometrice în relief fin, simțite la atingere datorită straturilor de ceară de albine. Compoziția este împărțită simetric în registre care simbolizează natura și credința.",
+      "descriere_copii": "Meșterii desenează pe ou cu un creion special numit chișiță, înmuiat în ceară fierbinte de albine. Oriunde pun ceară, vopseaua nu se prinde, iar la final ceara se topește și apar desenele colorate!",
+      "fapte_verificate": [
+        "Instrumentul tradițional folosit pentru aplicarea cerii se numește chișiță.",
+        "Culorile tradiționale de bază sunt galben, roșu și negru, fiecare având o semnificație simbolică.",
+        "Tehnica folosește ceară naturală de albine pentru a proteja zonele desenate între scufundările în vopsea."
+      ]
+    }
+  ]
+}

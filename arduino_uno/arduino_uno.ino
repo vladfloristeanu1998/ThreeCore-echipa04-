@@ -62,8 +62,8 @@
 
 // Set to 1 for any wheel that spins backwards on "TEST" (depends on motor wiring)
 #define M1_INVERT 0
-#define M2_INVERT 0
-#define M3_INVERT 0
+#define M2_INVERT 1
+#define M3_INVERT 1
 #define M4_INVERT 0
 
 // --- Command limits (Contract 2/3) ---------------------------------------------------------
@@ -87,8 +87,8 @@ const char *const ACTION_NAMES[] = {"FWD", "BACK", "LEFT", "RIGHT", "ROT_L", "RO
 const int8_t MIX[6][4] = {
   /* FWD   */ {+1, +1, +1, +1},
   /* BACK  */ {-1, -1, -1, -1},
-  /* LEFT  */ {-1, +1, -1, +1},
-  /* RIGHT */ {+1, -1, +1, -1},
+  /* LEFT  */ {+1, -1, +1, -1},
+  /* RIGHT */ {-1, +1, -1, +1},   // -1, +1, -1, +1
   /* ROT_L */ {-1, -1, +1, +1},   // counter-clockwise
   /* ROT_R */ {+1, +1, -1, -1},   // clockwise
 };

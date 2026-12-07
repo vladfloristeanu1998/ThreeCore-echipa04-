@@ -66,9 +66,12 @@
 
 // --- Collision avoidance (FWD moves) -----------------------------------------------------
 // All decisions use the median of the last 3 readings, so single glitches are ignored.
-#define OBSTACLE_CM         20    // something closer than this blocks a FWD move
-#define OBSTACLE_CLEAR_CM   25    // ...and the way counts as clear again only beyond this (hysteresis)
-#define OBSTACLE_CONFIRM    2     // consecutive close (filtered) readings before reacting
+#define OBSTACLE_CM         25    // something closer than this blocks a FWD move (robot ends ~15 cm away)
+#define OBSTACLE_CLEAR_CM   30    // ...and the way counts as clear again only beyond this (hysteresis)
+#define OBSTACLE_CONFIRM    4     // this many raw readings in a row must ALL be close...
+#define OBSTACLE_AGREE_CM   4     // ...and each differ from the previous by at most this (a real object
+                                  //    changes ~2 cm per reading as the robot drives; motor noise and
+                                  //    floor reflections jump around randomly)
 #define CLEAR_CONFIRM       4     // consecutive clear readings before continuing (~0.25 s)
 #define WAIT_BEFORE_BUZZ_MS 5000  // wait silently this long, then start beeping
 #define BLOCKED_GIVE_UP_MS  30000 // still blocked after this -> cancel the move (ACK:OBSTACLE)
@@ -193,7 +196,8 @@ uint32_t lastPingMs = 0;
 int      lastDistanceCm = -1;          // -1 = nothing within range
 int      distHistory[3] = {-1, -1, -1}; // last readings, for the median filter
 int      filteredCm = -1;              // median of distHistory
-uint8_t  closeCount = 0;
+int      rawHist[OBSTACLE_CONFIRM];    // last raw readings (newest last), for the obstacle check
+uint8_t  rawCount = 0;
 int      prevMed = -1;                 // previous filtered reading (wall/person classification)
 uint8_t  smoothCount = 0;              // consecutive readings with a smooth approach
 bool     sonarDebug = false;           // "SONAR" on USB: print every reading
@@ -373,10 +377,24 @@ int readDistanceCm() {
   return cm < US_MIN_VALID_CM ? -1 : cm;        // impossible values are glitches
 }
 
+// True if the last OBSTACLE_CONFIRM raw readings are all close and consistent with each other
+bool consistentlyClose() {
+  if (rawCount < OBSTACLE_CONFIRM) return false;
+  for (uint8_t i = 0; i < OBSTACLE_CONFIRM; i++) {
+    int r = rawHist[i];
+    if (r <= 0 || r >= OBSTACLE_CM) return false;
+    if (i && abs(r - rawHist[i - 1]) > OBSTACLE_AGREE_CM) return false;
+  }
+  return true;
+}
+
 // Ping, store, and return the median of the last 3 readings (removes single glitches)
 int pingFiltered() {
   lastDistanceCm = readDistanceCm();
   lastPingMs = millis();
+  for (uint8_t i = 1; i < OBSTACLE_CONFIRM; i++) rawHist[i - 1] = rawHist[i];
+  rawHist[OBSTACLE_CONFIRM - 1] = lastDistanceCm;
+  if (rawCount < OBSTACLE_CONFIRM) rawCount++;
   distHistory[0] = distHistory[1];
   distHistory[1] = distHistory[2];
   distHistory[2] = lastDistanceCm;
@@ -389,7 +407,7 @@ int pingFiltered() {
   return filteredCm;
 }
 
-void resetDistHistory() { distHistory[0] = distHistory[1] = distHistory[2] = -1; filteredCm = -1; }
+void resetDistHistory() { distHistory[0] = distHistory[1] = distHistory[2] = -1; filteredCm = -1; rawCount = 0; }
 
 bool isClose(int cm) { return cm > 0 && cm < OBSTACLE_CM; }
 
@@ -483,7 +501,6 @@ void startMove(uint8_t action, uint8_t speed, uint16_t duration, Source src) {
   uint32_t now = millis();
   mv.active = true; mv.action = action; mv.speed = speed; mv.duration = duration;
   mv.runMs = 0; mv.src = src; mv.buzzing = false;
-  closeCount = 0;
   Serial.print(F("MOVE ")); Serial.print(ACTION_NAMES[action]); Serial.print(' ');
   Serial.print(speed); Serial.print(' '); Serial.println(duration);
 
@@ -739,9 +756,7 @@ void updateTimedMove(uint32_t now) {
   sonarPrint(lastDistanceCm, med);
 
   if (mv.phase == PH_DRIVING) {
-    closeCount = isClose(med) ? closeCount + 1 : 0;
-    if (closeCount >= OBSTACLE_CONFIRM) {
-      closeCount = 0;
+    if (consistentlyClose()) {
       if (smoothCount >= STATIC_TRACK_PINGS) stopAtStatic(med);     // approached gradually: wall/stand
       else                                   pauseForObstacle(now, med);   // appeared suddenly: person
     }
@@ -773,6 +788,7 @@ void updateTimedMove(uint32_t now) {
     Serial.println(F("Way clear -> continuing"));
     sendEvent("RESUMED", 0, false);
     smoothCount = 0;
+    rawCount = 0;
     beginDriving(millis());
     return;
   }

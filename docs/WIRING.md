@@ -66,26 +66,32 @@ In `tour_guide_app/.env`: `SIMULATE_ROBOT=0`, restart `python app.py`, then cali
 
 ## Ultrasonic features (Arduino + ESP32)
 
-**Collision avoidance (FWD moves only — the sensor looks forward).** Readings are filtered
-(median of 3, glitches below 3 cm ignored, one ping every 60 ms), so single bad readings do not
-make the robot stutter. When something is closer than 20 cm:
+**Collision avoidance (FWD moves only — the sensor looks forward).** One ping every 60 ms;
+readings below 3 cm are ignored. The robot only reacts when **4 readings in a row** are all
+closer than 25 cm *and* each differs from the previous one by at most 4 cm: a real object gives
+steady readings, while motor noise or floor reflections jump around (in simulation, even 50% false
+readings while driving cause no stall). When that happens:
 
 * **Wall / exhibit stand** — something the robot approached gradually and that does not move
   (also: something already standing still in front when a FWD move starts): the robot stops
   quietly right away (typically 14–15 cm from it). `/move` answers
   `"status":"OBSTACLE","detail":"wall"`. No waiting, no beeping — a wall never moves away.
 * **Person / object that appears suddenly:** the robot stops and waits. After 5 s it beeps
-  (200 ms on / 300 ms off). Once the way is clear (beyond 25 cm for ~0.25 s) it stops beeping and
-  drives the *remaining* time of the move. Still blocked after 30 s → cancelled,
+  (200 ms on / 300 ms off). Once the way is clear (~0.25 s of clear readings) it stops beeping and
+  drives the *remaining* time of the move (the way is clear beyond 30 cm). Still blocked after 30 s → cancelled,
   `"status":"OBSTACLE","detail":"blocked"`. If the person walks away but a wall is left closer
-  than 25 cm, it stops quietly (`"detail":"wall"`).
+  than 30 cm, it stops quietly (`"detail":"wall"`).
 
 Known limit: a person standing perfectly still in the robot's path, that the robot approaches
 from far away, looks like a wall → the robot stops quietly instead of beeping.
 `elapsed_ms` is always the time the motors really ran, so the laptop's position stays right.
 STOP works while waiting. All values are `#define`s at the top of `arduino_uno.ino`
 (`OBSTACLE_CM`, `OBSTACLE_CLEAR_CM`, `WAIT_BEFORE_BUZZ_MS`, `BLOCKED_GIVE_UP_MS`, `STATIC_*`).
-Debug: type `SONAR` in the Arduino Serial Monitor to print every reading.
+Debug: type `SONAR` in the Arduino Serial Monitor to print every reading. Without the Serial
+Monitor: `http://threecore.local/status` counts `pauses` (with `last_pause_cm`) and `walls`. If
+`pauses` goes up during a FWD with nothing in front, the sensor still gets false readings while
+the motors run → reduce electrical noise: keep the sensor wires short and away from the motor
+wires (twist ECHO with GND), and solder a 100 nF + 47–100 µF capacitor across the HC-SR04's VCC/GND.
 
 While the robot waits, the ESP32 sends the HTTP headers of the `/move` reply early and then one
 space per second, so the laptop's HTTP timeout never fires; the JSON arrives at the end
@@ -105,7 +111,8 @@ response {"status": "OK", "executed": "APPROACH", "obstacle_detected": false,
 
 `GET /distance` → `{"status": "OK", "distance_cm": 42}` (−1 = nothing within ~2 m).
 
-`GET /status` now also has `blocked`, `buzzer`, `last_distance_cm`, `last_distance_age_ms`.
+`GET /status` now also has `blocked`, `buzzer`, `pauses`, `last_pause_cm`, `walls`,
+`last_distance_cm`, `last_distance_age_ms`.
 
 **Using it for position correction (laptop side, to do in `tour_guide_app`):** after
 `/approach` succeeds in front of an exhibit whose stand surface is at known map coordinates,

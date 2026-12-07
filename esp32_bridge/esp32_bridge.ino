@@ -101,6 +101,8 @@ uint32_t lastArduinoMs = 0;
 char     lastAck[SERIAL_LINE_MAX + 1] = "";
 uint32_t moveCount = 0, obstacleCount = 0, errorCount = 0, arduinoResets = 0;
 bool     robotBlocked = false, robotBuzzing = false;
+uint32_t pauseCount = 0, wallCount = 0;           // diagnostics: how often FWD paused / stopped at a wall
+int      lastPauseCm = -1;
 int      lastDistanceCm = -1;
 uint32_t lastDistanceMs = 0;
 bool     wifiWasConnected = false;
@@ -240,7 +242,8 @@ void answerDistance(int cm) {
 void handleEvent(char *evt) {
   uint32_t now = millis();
   bool paused = strncmp(evt, "PAUSED", 6) == 0;
-  if (strncmp(evt, "WALL", 4) == 0) { if (pendingSlot >= 0) slots[pendingSlot].wall = true; return; }
+  if (strncmp(evt, "WALL", 4) == 0) { wallCount++; if (pendingSlot >= 0) slots[pendingSlot].wall = true; return; }
+  if (paused) { pauseCount++; const char *c = strchr(evt, ','); lastPauseCm = c ? (int)strtol(c + 1, NULL, 10) : -1; }
   if (paused)                              { robotBlocked = true; robotBuzzing = false; }
   else if (strcmp(evt, "BUZZER") == 0)     { robotBuzzing = true; }
   else if (strcmp(evt, "RESUMED") == 0)    { robotBlocked = false; robotBuzzing = false; }
@@ -428,15 +431,17 @@ void routeStop(int idx) {
 }
 
 void routeStatus(int idx) {
-  char json[600];
+  char json[700];
   uint32_t now = millis();
   snprintf(json, sizeof(json),
            "{\"status\":\"OK\",\"hostname\":\"%s.local\",\"ip\":\"%s\",\"rssi\":%d,\"uptime_ms\":%lu,"
-           "\"busy\":%s,\"blocked\":%s,\"buzzer\":%s,\"last_distance_cm\":%d,\"last_distance_age_ms\":%ld,"
+           "\"busy\":%s,\"blocked\":%s,\"buzzer\":%s,\"pauses\":%lu,\"last_pause_cm\":%d,\"walls\":%lu,"
+           "\"last_distance_cm\":%d,\"last_distance_age_ms\":%ld,"
            "\"arduino_last_seen_ms\":%ld,\"last_ack\":\"%s\",\"moves\":%lu,"
            "\"obstacles\":%lu,\"errors\":%lu,\"arduino_resets\":%lu}",
            HOSTNAME, WiFi.localIP().toString().c_str(), WiFi.RSSI(), (unsigned long)now,
            pendingSlot >= 0 ? "true" : "false", robotBlocked ? "true" : "false", robotBuzzing ? "true" : "false",
+           (unsigned long)pauseCount, lastPauseCm, (unsigned long)wallCount,
            lastDistanceCm, lastDistanceMs ? (long)(now - lastDistanceMs) : -1L,
            lastArduinoMs ? (long)(now - lastArduinoMs) : -1L, lastAck,
            (unsigned long)moveCount, (unsigned long)obstacleCount, (unsigned long)errorCount,

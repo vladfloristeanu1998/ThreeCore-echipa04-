@@ -5,9 +5,12 @@
  *  - Gentle start: every move ramps its speed up over RAMP_MS (less wheel slip and drift)
  *  - Watchdog: every move stops by itself once the motors ran for duration_ms (and on STOP)
  *  - HC-SR04 on the front (D2/D3) + buzzer (D8):
- *      * collision avoidance during FWD: obstacle closer than OBSTACLE_CM -> pause, wait
- *        WAIT_BEFORE_BUZZ_MS, then beep until the way is clear, then finish the remaining
- *        distance; after BLOCKED_GIVE_UP_MS the move is cancelled (ACK:OBSTACLE)
+ *      * collision avoidance during FWD, readings median-filtered:
+ *          - a WALL / STAND (approached gradually, does not move) closer than OBSTACLE_CM
+ *            -> the robot stops quietly at once (ACK:OBSTACLE): waiting would not help
+ *          - a PERSON / object that appears suddenly -> pause, wait WAIT_BEFORE_BUZZ_MS,
+ *            then beep until the way is clear (> OBSTACLE_CLEAR_CM), then finish the
+ *            remaining distance; after BLOCKED_GIVE_UP_MS the move is cancelled (ACK:OBSTACLE)
  *      * APPROACH: drive forward/back until the exhibit stand is exactly TARGET cm away
  *      * DIST: current distance reading (for position correction on the laptop)
  *  - UART link to the ESP32 bridge (SoftwareSerial, 9600 bps, '\n'-terminated)
@@ -19,12 +22,13 @@
  *    CMD:DIST,0,0                                         ask for the current distance
  *  Arduino -> ESP32
  *    ACK:OK,<elapsed_ms>            timed move finished / interrupted by STOP
- *    ACK:OBSTACLE,<elapsed_ms>      FWD cancelled: blocked longer than BLOCKED_GIVE_UP_MS
+ *    ACK:OBSTACLE,<elapsed_ms>      FWD ended at a wall/stand, or blocked longer than BLOCKED_GIVE_UP_MS
  *    ACK:OK,<elapsed_ms>,<cm>       APPROACH reached the target distance (cm = final reading)
  *    ACK:TIMEOUT,<elapsed_ms>,<cm>  APPROACH used MAX_MS without reaching it (cm = -1: nothing seen)
  *    ACK:ERR                        invalid command / busy / motor shield missing
  *    DIST:<cm>                      reply to CMD:DIST (-1 = nothing within ~2 m)
  *    EVT:PAUSED,<cm> | EVT:BUZZER | EVT:RESUMED   FWD waiting for an obstacle (informational)
+ *    EVT:WALL,<cm>                  sent right before ACK:OBSTACLE when it stopped at a wall/stand
  *    BOOT                           sent once after every reset
  *  elapsed_ms is always the time the motors really ran (pauses excluded), so the laptop's
  *  dead reckoning stays correct.
@@ -33,8 +37,9 @@
  *  STOP while idle        -> "ACK:OK,0".
  *
  *  USB Serial Monitor (115200 baud, "Newline"): same commands with or without "CMD:"
- *  (e.g. "FWD,160,1500", "APPROACH,120,6000,15"), plus HELP, STATUS, DIST, BEEP,
- *  TEST (spins each wheel forward in turn) and TRIM (per-wheel power, e.g. "TRIM M3 112").
+ *  (e.g. "FWD,160,1500", "APPROACH,120,6000,15"), plus HELP, STATUS, DIST, BEEP, SONAR
+ *  (prints every reading), TEST (spins each wheel forward in turn) and TRIM (e.g. "TRIM M3 112").
+ *  Any line ending works (Newline, Carriage return, Both, or none).
  *
  *  No external libraries: the PCA9685 is driven directly over I2C (A4 = SDA, A5 = SCL).
  */
@@ -55,15 +60,24 @@
 #define US_TRIG_PIN       2
 #define US_ECHO_PIN       3
 #define US_TIMEOUT_US     12000UL // ~2 m: no echo within this time = nothing in range
-#define US_FAST_PERIOD_MS 50      // ping interval while driving forward / approaching / paused
+#define US_FAST_PERIOD_MS 60      // ping interval while driving forward / approaching / paused
 #define US_IDLE_PERIOD_MS 200     // ping interval otherwise (keeps DIST fresh)
+#define US_MIN_VALID_CM   3       // readings below this are glitches (sensor blind zone)
 
 // --- Collision avoidance (FWD moves) -----------------------------------------------------
-#define OBSTACLE_CM         20    // pause FWD when something is closer than this
-#define OBSTACLE_CONFIRM    2     // consecutive close readings before pausing (filters glitches)
-#define CLEAR_CONFIRM       4     // consecutive clear readings before continuing (~0.2 s)
+// All decisions use the median of the last 3 readings, so single glitches are ignored.
+#define OBSTACLE_CM         20    // something closer than this blocks a FWD move
+#define OBSTACLE_CLEAR_CM   25    // ...and the way counts as clear again only beyond this (hysteresis)
+#define OBSTACLE_CONFIRM    2     // consecutive close (filtered) readings before reacting
+#define CLEAR_CONFIRM       4     // consecutive clear readings before continuing (~0.25 s)
 #define WAIT_BEFORE_BUZZ_MS 5000  // wait silently this long, then start beeping
 #define BLOCKED_GIVE_UP_MS  30000 // still blocked after this -> cancel the move (ACK:OBSTACLE)
+// Wall / stand (static) vs. person (appears suddenly):
+#define STATIC_TRACK_PINGS  4     // object seen coming closer smoothly for >= this many readings = static
+#define STATIC_MAX_STEP_CM  6     // max change per reading that still counts as "smooth" (robot ~2 cm/reading)
+#define STATIC_STABLE_CM    2     // readings within this of each other = not moving
+#define STATIC_STABLE_PINGS 6     // stable this many readings (~0.36 s) to decide "static" while paused
+#define STATIC_CHANGED_CM   5     // paused: the thing in front changed by more than this = person left
 
 // --- Buzzer (passive, driven with tone()) ------------------------------------------------
 #define BUZZER_PIN        8
@@ -163,6 +177,9 @@ struct Move {
   uint32_t pauseStart;
   uint8_t  clearCount;
   bool     buzzing;
+  bool     startedBlocked; // something was already in front when the move started
+  int      pauseCm;        // filtered distance when the pause began
+  uint8_t  stableCount;    // consecutive paused readings that did not change
   // approach
   uint8_t  target;
   uint8_t  driveAction; // ACT_FWD / ACT_BACK currently applied during APPROACH
@@ -177,6 +194,9 @@ int      lastDistanceCm = -1;          // -1 = nothing within range
 int      distHistory[3] = {-1, -1, -1}; // last readings, for the median filter
 int      filteredCm = -1;              // median of distHistory
 uint8_t  closeCount = 0;
+int      prevMed = -1;                 // previous filtered reading (wall/person classification)
+uint8_t  smoothCount = 0;              // consecutive readings with a smooth approach
+bool     sonarDebug = false;           // "SONAR" on USB: print every reading
 uint16_t rampLen = 0;                  // ramp length of the current driving phase (0 = none)
 uint32_t lastRampMs = 0;
 bool     beepOn = false;
@@ -186,6 +206,7 @@ void approachStep(int cm);             // defined below
 
 char espLine[CMD_LINE_MAX + 1]; uint8_t espLen = 0; bool espOverflow = false;
 char usbLine[CMD_LINE_MAX + 1]; uint8_t usbLen = 0; bool usbOverflow = false;
+uint32_t usbLastCharMs = 0;            // "No line ending" in the Serial Monitor: flush after a pause
 
 // ------------------------------------------------------------------------------ helpers
 Stream &out(Source s) { return s == SRC_ESP ? (Stream &)espSerial : (Stream &)Serial; }
@@ -348,7 +369,8 @@ int readDistanceCm() {
   digitalWrite(US_TRIG_PIN, LOW);
   unsigned long us = pulseIn(US_ECHO_PIN, HIGH, US_TIMEOUT_US);
   if (us == 0) return -1;                       // no echo in range = clear
-  return (int)(us / 58UL);
+  int cm = (int)(us / 58UL);
+  return cm < US_MIN_VALID_CM ? -1 : cm;        // impossible values are glitches
 }
 
 // Ping, store, and return the median of the last 3 readings (removes single glitches)
@@ -409,11 +431,43 @@ void pauseForObstacle(uint32_t now, int cm) {
   mv.phase = PH_PAUSED;
   mv.pauseStart = now;
   mv.clearCount = 0;
+  mv.stableCount = 0;
+  mv.pauseCm = cm;
   mv.buzzing = false;
   rampLen = 0;
   brakeAll();
   Serial.print(F("OBSTACLE at ")); Serial.print(cm); Serial.println(F(" cm -> waiting"));
   sendEvent("PAUSED", cm, true);
+}
+
+// A wall/stand ahead: waiting would not help -> end the move quietly
+void stopAtStatic(int cm) {
+  Serial.print(F("WALL/STAND at ")); Serial.print(cm); Serial.println(F(" cm -> stop"));
+  sendEvent("WALL", cm, true);                     // lets the ESP32 tell the laptop why it stopped
+  finishMove("OBSTACLE");
+}
+
+// Track how smoothly the distance ahead shrinks (a wall comes closer at the robot's speed,
+// a person stepping in makes the distance jump)
+void trackApproach(int med) {
+  if (med > 0 && prevMed > 0) {
+    int step = prevMed - med;                       // > 0: getting closer
+    if (step >= -STATIC_STABLE_CM && step <= STATIC_MAX_STEP_CM) { if (smoothCount < 255) smoothCount++; }
+    else smoothCount = 0;
+  } else {
+    smoothCount = 0;
+  }
+  prevMed = med;
+}
+
+bool isClear(int med) { return med < 0 || med >= OBSTACLE_CLEAR_CM; }
+
+void sonarPrint(int raw, int med) {
+  if (!sonarDebug) return;
+  Serial.print(F("sonar raw=")); Serial.print(raw); Serial.print(F(" med=")); Serial.print(med);
+  Serial.print(F(" smooth=")); Serial.print(smoothCount);
+  if (mv.active) Serial.print(mv.phase == PH_PAUSED ? F(" PAUSED") : F(" driving"));
+  Serial.println();
 }
 
 bool ensureShield(Source src) {
@@ -433,11 +487,25 @@ void startMove(uint8_t action, uint8_t speed, uint16_t duration, Source src) {
   Serial.print(F("MOVE ")); Serial.print(ACTION_NAMES[action]); Serial.print(' ');
   Serial.print(speed); Serial.print(' '); Serial.println(duration);
 
+  mv.startedBlocked = false;
   if (action == ACT_FWD) {                                            // don't start into an obstacle
     resetDistHistory();
-    int cm = readDistanceCm();
-    lastDistanceCm = cm; lastPingMs = millis();
-    if (isClose(cm)) { mv.phase = PH_DRIVING; mv.segStart = now; pauseForObstacle(now, cm); return; }
+    for (uint8_t i = 0; i < 3; i++) { if (i) delay(15); pingFiltered(); }
+    prevMed = filteredCm; smoothCount = 0;
+    // Something already visible and not moving before we even start (e.g. a wall 30 cm ahead):
+    // count it as static from the start, so reaching it later stops quietly.
+    int lo = distHistory[0], hi = distHistory[0];
+    for (uint8_t i = 1; i < 3; i++) { if (distHistory[i] < lo) lo = distHistory[i]; if (distHistory[i] > hi) hi = distHistory[i]; }
+    if (lo > 0 && hi - lo <= STATIC_STABLE_CM) smoothCount = STATIC_TRACK_PINGS;
+    now = millis();
+    if (isClose(filteredCm)) {
+      // Something is already in front. Wait and watch: if it doesn't move it is a wall/stand
+      // (-> ACK:OBSTACLE,0 after ~0.4 s), if it goes away the move starts.
+      mv.startedBlocked = true;
+      mv.phase = PH_DRIVING; mv.segStart = now;
+      pauseForObstacle(now, filteredCm);
+      return;
+    }
   }
   beginDriving(now);
 }
@@ -528,7 +596,7 @@ void printHelp() {
   Serial.println(F("Commands: [CMD:]ACTION,SPEED,DURATION_MS  e.g. FWD,160,1500"));
   Serial.println(F("ACTION = FWD BACK LEFT RIGHT ROT_L ROT_R STOP"));
   Serial.println(F("APPROACH,SPEED,MAX_MS,TARGET_CM  e.g. APPROACH,120,6000,15"));
-  Serial.println(F("HELP | STATUS | DIST | BEEP | TEST (each wheel forward 0.8 s)"));
+  Serial.println(F("HELP | STATUS | DIST | BEEP | SONAR (print readings) | TEST (each wheel forward 0.8 s)"));
   Serial.println(F("TRIM (show) | TRIM M3 112 (wheel power in %, 50-150; >100 = stronger)"));
 }
 
@@ -581,6 +649,11 @@ void handleLine(char *line, Source src) {
     if (strcasecmp(line, "STATUS") == 0) { printStatus(); return; }
     if (strcasecmp(line, "TEST") == 0)   { wheelTest(); return; }
     if (strcasecmp(line, "BEEP") == 0)   { tone(BUZZER_PIN, BUZZER_HZ, 300); return; }
+    if (strcasecmp(line, "SONAR") == 0)  {
+      sonarDebug = !sonarDebug;
+      Serial.println(sonarDebug ? F("SONAR printing ON (type SONAR again to stop)") : F("SONAR printing OFF"));
+      return;
+    }
     if (strncasecmp(line, "TRIM", 4) == 0) { trimCommand(line + 4); return; }
   }
 
@@ -614,13 +687,20 @@ void handleLine(char *line, Source src) {
   startMove(action, (uint8_t)speed, (uint16_t)duration, src);
 }
 
+void endLine(char *buf, uint8_t &len, bool &overflow, Source src) {
+  buf[len] = '\0';
+  if (overflow) sendAck(src, "ERR", -1);
+  else if (len) handleLine(buf, src);
+  len = 0; overflow = false;
+}
+
+// Lines end with '\n' or '\r' (any Serial Monitor setting); "CR LF" gives one line, not two
 void readPort(Stream &port, char *buf, uint8_t &len, bool &overflow, Source src) {
   while (port.available()) {
     char c = (char)port.read();
-    if (c == '\n') {
-      buf[len] = '\0';
-      if (overflow) sendAck(src, "ERR", -1); else handleLine(buf, src);
-      len = 0; overflow = false;
+    if (src == SRC_USB) usbLastCharMs = millis();
+    if (c == '\n' || c == '\r') {
+      endLine(buf, len, overflow, src);
     } else if (len < CMD_LINE_MAX) {
       buf[len++] = c;
     } else {
@@ -653,23 +733,46 @@ void updateTimedMove(uint32_t now) {
     if (mv.phase == PH_PAUSED && mv.buzzing) buzzerUpdate(now);
     return;
   }
-  int cm = readDistanceCm();
-  lastDistanceCm = cm; lastPingMs = millis();
+  int med = pingFiltered();
+  int prev = prevMed;
+  trackApproach(med);
+  sonarPrint(lastDistanceCm, med);
 
   if (mv.phase == PH_DRIVING) {
-    closeCount = isClose(cm) ? closeCount + 1 : 0;
-    if (closeCount >= OBSTACLE_CONFIRM) { closeCount = 0; pauseForObstacle(now, cm); }
+    closeCount = isClose(med) ? closeCount + 1 : 0;
+    if (closeCount >= OBSTACLE_CONFIRM) {
+      closeCount = 0;
+      if (smoothCount >= STATIC_TRACK_PINGS) stopAtStatic(med);     // approached gradually: wall/stand
+      else                                   pauseForObstacle(now, med);   // appeared suddenly: person
+    }
     return;
   }
 
   // PH_PAUSED
   uint32_t waited = now - mv.pauseStart;
-  mv.clearCount = isClose(cm) ? 0 : mv.clearCount + 1;
+  if (isClear(med)) {
+    mv.clearCount++;
+    mv.stableCount = 0;
+  } else {
+    mv.clearCount = 0;
+    bool stable = prev > 0 && med > 0 && abs(med - prev) <= STATIC_STABLE_CM;
+    mv.stableCount = stable ? (mv.stableCount < 255 ? mv.stableCount + 1 : 255) : 0;
+    bool changed = abs(med - mv.pauseCm) > STATIC_CHANGED_CM;
+    // Something that doesn't move: present since the start, or left behind when the
+    // person walked away (e.g. a wall) -> stop quietly instead of beeping for 30 s
+    if (mv.stableCount >= STATIC_STABLE_PINGS && (mv.startedBlocked || changed)) {
+      buzzerOff();
+      stopAtStatic(med);
+      return;
+    }
+  }
   if (mv.clearCount >= CLEAR_CONFIRM) {                       // the way is clear again
     buzzerOff();
     mv.buzzing = false;
+    mv.startedBlocked = false;
     Serial.println(F("Way clear -> continuing"));
     sendEvent("RESUMED", 0, false);
+    smoothCount = 0;
     beginDriving(millis());
     return;
   }
@@ -678,6 +781,7 @@ void updateTimedMove(uint32_t now) {
     finishMove("OBSTACLE");
     return;
   }
+  // only beep for a person (not while still deciding whether it is a wall at the start)
   if (waited >= WAIT_BEFORE_BUZZ_MS) {
     if (!mv.buzzing) { mv.buzzing = true; beepOn = false; beepToggleMs = 0; sendEvent("BUZZER", 0, false); }
     buzzerUpdate(now);
@@ -687,7 +791,9 @@ void updateTimedMove(uint32_t now) {
 void updateApproach(uint32_t now) {
   if (motorTime(now) >= mv.duration) { finishMove("TIMEOUT"); return; }
   if (now - lastPingMs < US_FAST_PERIOD_MS) return;
-  approachStep(pingFiltered());
+  int med = pingFiltered();
+  sonarPrint(lastDistanceCm, med);
+  approachStep(med);
 }
 
 // --------------------------------------------------------------------------- main
@@ -706,13 +812,15 @@ void setup() {
   if (pcaInit()) { Serial.print(F("PCA9685 at 0x")); Serial.println(pcaAddr, HEX); }
   else           { Serial.println(F("!! PCA9685 not found — check the shield / I2C")); }
 
-  Serial.println(F("ThreeCore Arduino ready. Type HELP."));
+  Serial.println(F("ThreeCore Arduino ready. Type HELP (Serial Monitor at 115200 baud)."));
   espSerial.print(F("BOOT\n"));                  // lets the ESP32 notice a reset
 }
 
 void loop() {
   readPort(espSerial, espLine, espLen, espOverflow, SRC_ESP);
   readPort(Serial, usbLine, usbLen, usbOverflow, SRC_USB);
+  // Serial Monitor set to "No line ending": run the command once typing stopped
+  if (usbLen && millis() - usbLastCharMs > 150) endLine(usbLine, usbLen, usbOverflow, SRC_USB);
 
   uint32_t now = millis();
   if (mv.active) {

@@ -35,7 +35,7 @@ PCA9685 channels: M1 = PWM8/9, M2 = PWM10/11, M3 = PWM14/15, M4 = PWM12/13.
 ## Flash the Arduino Uno (`arduino_uno/arduino_uno.ino`)
 
 1. Arduino IDE → board **Arduino Uno**. No extra libraries (Wire and SoftwareSerial are built in).
-2. Upload, open **Serial Monitor at 115200 baud, line ending "Newline"**.
+2. Upload, open **Serial Monitor at 115200 baud** (any line-ending setting works).
    You should see `PCA9685 at 0x60` (or another address — it is auto-detected).
 3. **Wheel check — robot on a box, wheels in the air:** type `TEST`. Each wheel spins in turn
    (M1 FL, M2 RL, M3 RR, M4 FR) and must roll **forward**. For every wheel that spins backwards,
@@ -66,13 +66,26 @@ In `tour_guide_app/.env`: `SIMULATE_ROBOT=0`, restart `python app.py`, then cali
 
 ## Ultrasonic features (Arduino + ESP32)
 
-**Collision avoidance (FWD moves only — the sensor looks forward).** Something closer than
-20 cm → the robot stops and waits. After 5 s it starts beeping (200 ms on / 300 ms off). As
-soon as the way is clear (~0.2 s of clear readings) the beeping stops and the robot drives the
-*remaining* time of the move. If it is still blocked after 30 s the move is cancelled and
-`/move` answers `"status":"OBSTACLE"`. `elapsed_ms` is always the time the motors really ran,
-so the laptop's position stays right. STOP works while waiting. All timings are `#define`s at
-the top of `arduino_uno.ino` (`WAIT_BEFORE_BUZZ_MS`, `BLOCKED_GIVE_UP_MS`, `OBSTACLE_CM`, ...).
+**Collision avoidance (FWD moves only — the sensor looks forward).** Readings are filtered
+(median of 3, glitches below 3 cm ignored, one ping every 60 ms), so single bad readings do not
+make the robot stutter. When something is closer than 20 cm:
+
+* **Wall / exhibit stand** — something the robot approached gradually and that does not move
+  (also: something already standing still in front when a FWD move starts): the robot stops
+  quietly right away (typically 14–15 cm from it). `/move` answers
+  `"status":"OBSTACLE","detail":"wall"`. No waiting, no beeping — a wall never moves away.
+* **Person / object that appears suddenly:** the robot stops and waits. After 5 s it beeps
+  (200 ms on / 300 ms off). Once the way is clear (beyond 25 cm for ~0.25 s) it stops beeping and
+  drives the *remaining* time of the move. Still blocked after 30 s → cancelled,
+  `"status":"OBSTACLE","detail":"blocked"`. If the person walks away but a wall is left closer
+  than 25 cm, it stops quietly (`"detail":"wall"`).
+
+Known limit: a person standing perfectly still in the robot's path, that the robot approaches
+from far away, looks like a wall → the robot stops quietly instead of beeping.
+`elapsed_ms` is always the time the motors really ran, so the laptop's position stays right.
+STOP works while waiting. All values are `#define`s at the top of `arduino_uno.ino`
+(`OBSTACLE_CM`, `OBSTACLE_CLEAR_CM`, `WAIT_BEFORE_BUZZ_MS`, `BLOCKED_GIVE_UP_MS`, `STATIC_*`).
+Debug: type `SONAR` in the Arduino Serial Monitor to print every reading.
 
 While the robot waits, the ESP32 sends the HTTP headers of the `/move` reply early and then one
 space per second, so the laptop's HTTP timeout never fires; the JSON arrives at the end
@@ -112,6 +125,7 @@ the correct position; `GET /status` → `blocked` can be used to freeze it and s
   Arduino → ESP32: `ACK:OK,1500\n`, `ACK:OBSTACLE,1050\n` (gave up after 30 s),
   `ACK:OK,2150,15\n` / `ACK:TIMEOUT,1500,-1\n` (APPROACH), `ACK:ERR\n`, `DIST:42\n`,
   `EVT:PAUSED,12\n` / `EVT:BUZZER\n` / `EVT:RESUMED\n` (waiting for an obstacle),
+  `EVT:WALL,16\n` (right before `ACK:OBSTACLE` when it stopped at a wall/stand),
   and `BOOT\n` after a reset.
   STOP during a move produces exactly one `ACK:OK,<elapsed>` that closes the move.
 * Safety: every move ends by itself after `duration_ms` of motor time; FWD pauses within

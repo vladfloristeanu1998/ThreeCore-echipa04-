@@ -16,6 +16,9 @@
  *                 TIMEOUT = max_ms used up first (distance_cm -1 = nothing seen ahead)
  *    GET  /distance -> 200 {"status":"OK","distance_cm":42}       (-1 = nothing within ~2 m)
  *
+ *  FWD ending in "status":"OBSTACLE" carries "detail":"wall" (stopped quietly at a wall/stand)
+ *  or "detail":"blocked" (a person/object stayed in the way for 30 s).
+ *
  *  Collision avoidance: if a FWD move has to wait for an obstacle (up to 30 s, the Arduino
  *  beeps after 5 s), this bridge sends the HTTP headers early and then one space per second
  *  until the final JSON, so the laptop's HTTP read timeout never fires while the robot waits.
@@ -83,6 +86,7 @@ struct Slot {
   uint32_t   duration = 0;              // requested move time (for deadline extensions)
   int        target = -1;               // APPROACH target_cm
   bool       streaming = false;         // headers already sent (robot waiting for an obstacle)
+  bool       wall = false;              // Arduino reported EVT:WALL for this move
   uint32_t   lastKeepalive = 0;
 };
 
@@ -236,6 +240,7 @@ void answerDistance(int cm) {
 void handleEvent(char *evt) {
   uint32_t now = millis();
   bool paused = strncmp(evt, "PAUSED", 6) == 0;
+  if (strncmp(evt, "WALL", 4) == 0) { if (pendingSlot >= 0) slots[pendingSlot].wall = true; return; }
   if (paused)                              { robotBlocked = true; robotBuzzing = false; }
   else if (strcmp(evt, "BUZZER") == 0)     { robotBuzzing = true; }
   else if (strcmp(evt, "RESUMED") == 0)    { robotBlocked = false; robotBuzzing = false; }
@@ -306,7 +311,8 @@ void handleArduinoLine(char *line) {
     sendMoveResult(s, 200, "OK", s.action, false, elapsed, NULL);
   } else if (strcmp(status, "OBSTACLE") == 0) {
     obstacleCount++;
-    sendMoveResult(s, 200, "OBSTACLE", s.action, true, elapsed, NULL);
+    // detail: "wall" = stopped quietly at a wall/stand, "blocked" = gave up waiting for a person
+    sendMoveResult(s, 200, "OBSTACLE", s.action, true, elapsed, s.wall ? "wall" : "blocked");
   } else {
     errorCount++;
     sendMoveResult(s, 200, "ERR", s.action, false, -1, "arduino_rejected");
@@ -376,6 +382,7 @@ void routeMove(int idx, const char *body) {
   s.state = SLOT_WAIT_ACK;
   s.duration = (uint32_t)duration;
   s.target = -1;
+  s.wall = false;
   s.deadline = millis() + (uint32_t)duration + ACK_MARGIN_MS;
   pendingSlot = idx;
   moveCount++;

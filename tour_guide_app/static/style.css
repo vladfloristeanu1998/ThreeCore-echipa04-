@@ -358,3 +358,229 @@ body.profile-visually_impaired .composer input { height: 60px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* --- Carduri vizuale exponate (Detalii & Chat) --- */
+.sheet-media {
+  margin: 0.75rem 0 1rem;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: radial-gradient(circle at center, rgba(30, 41, 59, 0.95), rgba(2, 6, 23, 0.98));
+}
+
+.sheet-media img {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  height: auto;
+  object-fit: contain;
+  margin: 0 auto;
+}
+
+.sheet-media figcaption {
+  padding: 0.45rem 0.75rem;
+  font-size: 0.8rem;
+  color: #94a3b8;
+  background: rgba(15, 23, 42, 0.85);
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.exhibit-chat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.exhibit-chat-media {
+  margin: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: radial-gradient(circle at center, rgba(30, 41, 59, 0.95), rgba(2, 6, 23, 0.98));
+}
+
+.exhibit-chat-media img {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  height: auto;
+  object-fit: contain;
+  margin: 0 auto;
+}
+
+.exhibit-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.exhibit-chat-title {
+  font-weight: 700;
+  font-size: 0.98rem;
+  color: #f8fafc;
+}
+
+.exhibit-chat-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+/* --- Punctul 2: Panou Subtitrări Live --- */
+.live-captions {
+  margin: 0 0 0.65rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 4px 16px rgba(2, 6, 23, 0.35);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.live-captions.is-speaking {
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(15, 23, 42, 0.98);
+}
+
+.live-captions.is-listening {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(30, 27, 46, 0.96);
+}
+
+.cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.live-captions.is-collapsed .cap-head {
+  margin-bottom: 0;
+}
+
+.live-captions.is-collapsed .cap-text {
+  display: none;
+}
+
+.cap-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+.live-captions.is-speaking .cap-status {
+  color: #7dd3fc;
+}
+
+.live-captions.is-listening .cap-status {
+  color: #fca5a5;
+}
+
+.cap-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #475569;
+  flex-shrink: 0;
+}
+
+.live-captions.is-speaking .cap-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.2);
+  animation: capPulse 1.2s infinite ease-in-out;
+}
+
+.live-captions.is-listening .cap-dot {
+  background: #ef4444;
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.22);
+  animation: capPulse 0.9s infinite ease-in-out;
+}
+
+@keyframes capPulse {
+  0%, 100% { transform: scale(0.95); opacity: 0.8; }
+  50% { transform: scale(1.2); opacity: 1; }
+}
+
+.cap-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.cap-btn {
+  padding: 0.18rem 0.5rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.cap-btn:hover {
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.cap-btn.stop-voice {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+.cap-text {
+  margin: 0;
+  font-size: 0.96rem;
+  line-height: 1.48;
+  color: #f1f5f9;
+  max-height: 4.5em;
+  overflow-y: auto;
+}
+
+.cap-text.is-idle {
+  font-size: 0.84rem;
+  color: #64748b;
+}
+
+.cap-spoken {
+  color: #94a3b8;
+}
+
+.cap-word {
+  background: rgba(56, 189, 248, 0.28);
+  color: #ffffff;
+  padding: 0.05rem 0.25rem;
+  border-radius: 4px;
+  font-weight: 700;
+}
+
+body.profile-visually_impaired .live-captions {
+  background: #000000;
+  border: 2px solid #ffd400;
+}
+
+body.profile-visually_impaired .cap-text {
+  font-size: 1.15rem;
+  color: #ffffff;
+}
+
+body.profile-visually_impaired .cap-word {
+  background: #ffd400;
+  color: #000000;
+}
+
+body.profile-kids .cap-text {
+  font-size: 1.05rem;
+}

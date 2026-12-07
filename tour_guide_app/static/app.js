@@ -23,6 +23,7 @@
       left: "Lateral stânga", right: "Lateral dreapta", chat: "Conversație", speak: "Vorbește", ask: "Întreabă ghidul",
       ask_ph: "Întreabă ghidul…", send: "Trimite", close: "Închide", facts: "Fapte verificate", source: "Sursa",
       ro_only: "Textul verificat este disponibil în limba română.", go_there: "Mergi acolo", listen: "Ascultă",
+      details_btn: "Fișă exponat",
       ask_more: "Întreabă ghidul", heading_to: "Spre: ", manual_move: "Mișcare manuală: ", gesture: "Gest de salut",
       near: "Lângă: ", position: "Poziție", approx: " (poziție aproximativă)", start: "START",
       welcome: "Bună! Sunt ThreeCore, ghidul tău robot prin patrimoniul Bucovinei. Întreabă-mă despre exponate sau spune-mi unde vrei să mergem.",
@@ -38,6 +39,11 @@
       pose_reset: "Poziția a fost resetată la start.", stop_sent: "Comanda STOP a fost trimisă.",
       tell_me: "Povestește-mi despre ", go_to_chip: "Du-mă la ", what_chip: "Ce exponate ai?",
       turn_chip: "Rotește-te la stânga", obstacle_armed: "Următoarea deplasare înainte va întâlni un obstacol.",
+      captions_title: "Subtitrări live",
+      captions_idle: "Subtitrările apar automat când robotul vorbește sau când folosești microfonul.",
+      captions_speaking: "ThreeCore vorbește",
+      captions_listening: "Te ascult (voce)",
+      captions_stop: "Oprește vocea",
       guided_tour: "Tur ghidat complet",
       start_tour: "▶ Pornește turul complet",
       return_start: "⌂ Înapoi la START",
@@ -69,6 +75,7 @@
       left: "Strafe left", right: "Strafe right", chat: "Conversation", speak: "Speak", ask: "Ask the guide",
       ask_ph: "Ask the guide…", send: "Send", close: "Close", facts: "Verified facts", source: "Source",
       ro_only: "The verified text is available in Romanian.", go_there: "Go there", listen: "Listen",
+      details_btn: "Exhibit card",
       ask_more: "Ask the guide", heading_to: "To: ", manual_move: "Manual move: ", gesture: "Greeting gesture",
       near: "Next to: ", position: "Position", approx: " (approximate position)", start: "START",
       welcome: "Hello! I am ThreeCore, your robot guide to the heritage of Bukovina. Ask me about the exhibits or tell me where you would like to go.",
@@ -84,6 +91,11 @@
       pose_reset: "Position reset to the start point.", stop_sent: "STOP command sent.",
       tell_me: "Tell me about ", go_to_chip: "Take me to ", what_chip: "What exhibits do you have?",
       turn_chip: "Turn left", obstacle_armed: "The next forward move will hit an obstacle.",
+      captions_title: "Live captions",
+      captions_idle: "Captions appear automatically when the robot speaks or when you use the microphone.",
+      captions_speaking: "ThreeCore speaking",
+      captions_listening: "Listening (voice)",
+      captions_stop: "Stop voice",
       guided_tour: "Full guided tour",
       start_tour: "▶ Start full tour",
       return_start: "⌂ Back to START",
@@ -106,6 +118,150 @@
     },
   };
 
+  // --------------------------------------------------------- exhibit visual media
+  const svgCardUri = (svgMarkup) => "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svgMarkup.trim());
+
+  const EXHIBIT_MEDIA = {
+    spada_stefan: {
+      src: "/static/images/spada_stefan.jpg",
+      caption: {
+        ro: "Replică muzeală · Oțel forjat și argint aurit (sfârșitul sec. XV)",
+        en: "Museum replica · Forged steel and gilded silver (late 15th century)",
+      },
+      fallback: svgCardUri(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320">
+          <defs>
+            <linearGradient id="bg1" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#0f172a"/><stop offset="55%" stop-color="#1e293b"/><stop offset="100%" stop-color="#312e81"/>
+            </linearGradient>
+            <linearGradient id="blade" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#94a3b8"/><stop offset="50%" stop-color="#f8fafc"/><stop offset="100%" stop-color="#64748b"/>
+            </linearGradient>
+            <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#fde047"/><stop offset="50%" stop-color="#eab308"/><stop offset="100%" stop-color="#a16207"/>
+            </linearGradient>
+          </defs>
+          <rect width="640" height="320" fill="url(#bg1)"/>
+          <circle cx="320" cy="160" r="125" fill="none" stroke="#eab308" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="6 6"/>
+          <g transform="translate(320 160) rotate(-35)">
+            <polygon points="0,-165 11,-135 8,55 -8,55 -11,-135" fill="url(#blade)"/>
+            <line x1="0" y1="-145" x2="0" y2="50" stroke="#475569" stroke-width="2"/>
+            <rect x="-56" y="52" width="112" height="11" rx="5" fill="url(#gold)"/>
+            <rect x="-7" y="63" width="14" height="46" rx="3" fill="#78350f" stroke="#eab308" stroke-width="2"/>
+            <circle cx="0" cy="119" r="15" fill="url(#gold)"/>
+          </g>
+          <text x="320" y="294" text-anchor="middle" fill="#cbd5e1" font-family="system-ui,sans-serif" font-size="14" letter-spacing="2">SPADA DE CEREMONIE · ȘTEFAN CEL MARE</text>
+        </svg>
+      `),
+    },
+    ceramica_marginea: {
+      src: "/static/images/ceramica_marginea.jpg",
+      caption: {
+        ro: "Centrul de olărit Marginea · Ardere reducătoare fără oxigen (sec. XVI)",
+        en: "Marginea pottery center · Oxygen-free reduction firing (16th century)",
+      },
+      fallback: svgCardUri(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320">
+          <defs>
+            <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#090d16"/><stop offset="60%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/>
+            </linearGradient>
+            <radialGradient id="clay" cx="38%" cy="35%" r="65%">
+              <stop offset="0%" stop-color="#64748b"/><stop offset="45%" stop-color="#1e293b"/><stop offset="100%" stop-color="#020617"/>
+            </radialGradient>
+          </defs>
+          <rect width="640" height="320" fill="url(#bg2)"/>
+          <ellipse cx="320" cy="252" rx="95" ry="14" fill="#38bdf8" fill-opacity="0.14"/>
+          <path d="M282 72 L358 72 L348 96 C392 122 404 185 362 238 L278 238 C236 185 248 122 292 96 Z" fill="url(#clay)" stroke="#94a3b8" stroke-width="2.5"/>
+          <path d="M276 92 C232 95 226 155 264 172" fill="none" stroke="#94a3b8" stroke-width="6" stroke-linecap="round"/>
+          <path d="M364 92 C408 95 414 155 376 172" fill="none" stroke="#94a3b8" stroke-width="6" stroke-linecap="round"/>
+          <path d="M273 145 Q296 130 320 145 T367 145" fill="none" stroke="#cbd5e1" stroke-opacity="0.55" stroke-width="2.5"/>
+          <path d="M268 175 Q294 160 320 175 T372 175" fill="none" stroke="#cbd5e1" stroke-opacity="0.4" stroke-width="2"/>
+          <text x="320" y="294" text-anchor="middle" fill="#cbd5e1" font-family="system-ui,sans-serif" font-size="14" letter-spacing="2">CERAMICĂ NEAGRĂ DE MARGINEA</text>
+        </svg>
+      `),
+    },
+    oua_incondeiate: {
+      src: "/static/images/oua_incondeiate.jpg",
+      caption: {
+        ro: "Tehnica „închistririi” cu chișița și ceară de albine · Bucovina",
+        en: "Traditional beeswax resist technique (“închistrire”) · Bukovina",
+      },
+      fallback: svgCardUri(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320">
+          <defs>
+            <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#1e1b4b"/><stop offset="50%" stop-color="#31102f"/><stop offset="100%" stop-color="#0f172a"/>
+            </linearGradient>
+            <radialGradient id="egg" cx="40%" cy="32%" r="65%">
+              <stop offset="0%" stop-color="#ef4444"/><stop offset="65%" stop-color="#991b1b"/><stop offset="100%" stop-color="#450a0a"/>
+            </radialGradient>
+          </defs>
+          <rect width="640" height="320" fill="url(#bg3)"/>
+          <ellipse cx="320" cy="256" rx="80" ry="12" fill="#f59e0b" fill-opacity="0.16"/>
+          <path d="M320 56 C375 56 404 126 404 182 C404 226 368 250 320 250 C272 250 236 226 236 182 C236 126 265 56 320 56 Z" fill="url(#egg)" stroke="#fbbf24" stroke-width="2.5"/>
+          <line x1="242" y1="154" x2="398" y2="154" stroke="#fef08a" stroke-width="3"/>
+          <line x1="242" y1="174" x2="398" y2="174" stroke="#fef08a" stroke-width="3"/>
+          <line x1="320" y1="58" x2="320" y2="248" stroke="#fef08a" stroke-width="3"/>
+          <polygon points="320,124 352,164 320,204 288,164" fill="none" stroke="#fde047" stroke-width="3"/>
+          <circle cx="320" cy="164" r="9" fill="#fef08a"/>
+          <text x="320" y="294" text-anchor="middle" fill="#fde68a" font-family="system-ui,sans-serif" font-size="14" letter-spacing="2">OUĂ ÎNCONDEIATE DIN BUCOVINA</text>
+        </svg>
+      `),
+    },
+  };
+
+  function getExhibitMedia(ex) {
+    if (!ex) return null;
+    const preset = EXHIBIT_MEDIA[ex.id] || {};
+    const customSrc = ex.imagine || ex.image_url || preset.src;
+    const fallback = preset.fallback || svgCardUri(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320">
+        <rect width="640" height="320" fill="#1e293b"/>
+        <text x="320" y="165" text-anchor="middle" fill="#e2e8f0" font-family="system-ui,sans-serif" font-size="20">${(ex.nume || "Exponat").replace(/[<>&]/g, "")}</text>
+      </svg>
+    `);
+    const caption = (preset.caption && (preset.caption[state.lang] || preset.caption.ro)) || ex.categorie || "";
+    return { src: customSrc || fallback, fallback, caption };
+  }
+
+  function createExhibitMediaElement(ex, { className = "exhibit-chat-media", showCaption = false } = {}) {
+    const media = getExhibitMedia(ex);
+    if (!media) return null;
+    const img = el("img", {
+      src: media.src,
+      alt: ex.nume || "",
+      loading: "lazy",
+    });
+    img.addEventListener("error", () => {
+      if (img.src !== media.fallback) img.src = media.fallback;
+    });
+    const fig = el("figure", { class: className }, img);
+    if (showCaption && media.caption) {
+      fig.append(el("figcaption", {}, media.caption));
+    }
+    return fig;
+  }
+
+  function detectMentionedExhibit(text) {
+    if (!text || !state.exhibits.length) return null;
+    const norm = text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    for (const ex of state.exhibits) {
+      const exNorm = (ex.name || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      if (exNorm && norm.includes(exNorm.slice(0, 14))) return ex;
+    }
+    if (norm.includes("spad") || norm.includes("stefan") || norm.includes("sword")) {
+      return state.exhibits.find((e) => e.id === "spada_stefan") || null;
+    }
+    if (norm.includes("ceramic") || norm.includes("marginea") || norm.includes("pottery")) {
+      return state.exhibits.find((e) => e.id === "ceramica_marginea") || null;
+    }
+    if (norm.includes("oua") || norm.includes("incondei") || norm.includes("egg")) {
+      return state.exhibits.find((e) => e.id === "oua_incondeiate") || null;
+    }
+    return null;
+  }
+
   // ----------------------------------------------------------------- state
   const store = {
     get(k, d) { try { const v = localStorage.getItem("tc_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -116,6 +272,7 @@
     lang: store.get("lang", (navigator.language || "ro").toLowerCase().startsWith("ro") ? "ro" : "en"),
     profile: store.get("profile", "standard"),
     autoSpeak: store.get("autoSpeak", true),
+    captionsOpen: store.get("captionsOpen", true),
     sessionId: store.get("sessionId", null),
     config: null,
     exhibits: [],
@@ -132,6 +289,7 @@
     urls: null,
     sending: false,
     openExhibitId: null,
+    caption: { mode: "idle", text: "", wordStart: -1, wordEnd: -1 },
   };
   if (!["ro", "en"].includes(state.lang)) state.lang = "ro";
   if (!["standard", "visually_impaired", "kids"].includes(state.profile)) state.profile = "standard";
@@ -169,6 +327,118 @@
     return { ok: res.ok, status: res.status, data };
   }
 
+  // --------------------------------------------------------- live captions UI
+  let captionIdleTimer = null;
+
+  function ensureCaptionPanel() {
+    if ($("#live-captions")) return;
+    const msgList = messages();
+    if (!msgList || !msgList.parentNode) return;
+
+    const panel = el("section", {
+      id: "live-captions",
+      class: "live-captions" + (state.captionsOpen ? "" : " is-collapsed"),
+      "aria-live": "polite",
+      "aria-atomic": "false",
+    },
+      el("div", { class: "cap-head" },
+        el("span", { class: "cap-status" },
+          el("span", { class: "cap-dot", "aria-hidden": "true" }),
+          el("span", { id: "cap-speaker" }, t("captions_title"))
+        ),
+        el("div", { class: "cap-controls" },
+          el("button", {
+            type: "button",
+            id: "cap-stop-btn",
+            class: "cap-btn stop-voice",
+            hidden: "",
+            onclick: stopSpeaking,
+          }, "⏹ " + t("captions_stop")),
+          el("button", {
+            type: "button",
+            id: "cap-toggle-btn",
+            class: "cap-btn",
+            "aria-pressed": String(state.captionsOpen),
+            onclick: () => {
+              state.captionsOpen = !state.captionsOpen;
+              store.set("captionsOpen", state.captionsOpen);
+              updateCaptionUI();
+            },
+          }, "CC")
+        )
+      ),
+      el("p", { id: "cap-text", class: "cap-text is-idle" }, t("captions_idle"))
+    );
+    msgList.parentNode.insertBefore(panel, msgList);
+  }
+
+  function setCaptionState(mode, text = "", { wordStart = -1, wordEnd = -1, autoClearMs = 0 } = {}) {
+    if (captionIdleTimer) {
+      clearTimeout(captionIdleTimer);
+      captionIdleTimer = null;
+    }
+    state.caption = { mode, text, wordStart, wordEnd };
+    updateCaptionUI();
+    if (autoClearMs > 0) {
+      captionIdleTimer = setTimeout(() => {
+        state.caption = { mode: "idle", text: "", wordStart: -1, wordEnd: -1 };
+        updateCaptionUI();
+      }, autoClearMs);
+    }
+  }
+
+  function updateCaptionUI() {
+    const panel = $("#live-captions");
+    if (!panel) return;
+    const { mode, text, wordStart, wordEnd } = state.caption;
+    panel.classList.toggle("is-collapsed", !state.captionsOpen);
+    panel.classList.toggle("is-speaking", mode === "speaking");
+    panel.classList.toggle("is-listening", mode === "listening");
+
+    const toggleBtn = $("#cap-toggle-btn");
+    if (toggleBtn) toggleBtn.setAttribute("aria-pressed", String(state.captionsOpen));
+
+    const stopBtn = $("#cap-stop-btn");
+    if (stopBtn) {
+      stopBtn.hidden = mode !== "speaking";
+      stopBtn.textContent = "⏹ " + t("captions_stop");
+    }
+
+    const speakerEl = $("#cap-speaker");
+    if (speakerEl) {
+      speakerEl.textContent = mode === "speaking"
+        ? t("captions_speaking")
+        : mode === "listening"
+          ? t("captions_listening")
+          : t("captions_title");
+    }
+
+    const textEl = $("#cap-text");
+    if (!textEl) return;
+    textEl.classList.toggle("is-idle", mode === "idle" && !text);
+    textEl.replaceChildren();
+
+    if (mode === "idle" && !text) {
+      textEl.textContent = t("captions_idle");
+      return;
+    }
+    if (mode === "listening") {
+      textEl.textContent = text || t("listening");
+      return;
+    }
+    if (wordStart >= 0 && wordEnd > wordStart && wordEnd <= text.length) {
+      const before = text.slice(0, wordStart);
+      const active = text.slice(wordStart, wordEnd);
+      const after = text.slice(wordEnd);
+      if (before) textEl.append(el("span", { class: "cap-spoken" }, before));
+      textEl.append(el("mark", { class: "cap-word" }, active));
+      if (after) textEl.append(document.createTextNode(after));
+    } else {
+      textEl.textContent = text;
+    }
+    textEl.scrollTop = textEl.scrollHeight;
+  }
+
   // ------------------------------------------------------------------ i18n apply
   function applyI18n() {
     document.documentElement.lang = state.lang;
@@ -182,6 +452,7 @@
     renderExhibitList();
     renderStatus();
     updateConn();
+    updateCaptionUI();
   }
 
   function setRadio(groupSel, attr, value) {
@@ -213,7 +484,7 @@
   function setAutoSpeak(on) {
     state.autoSpeak = on; store.set("autoSpeak", on);
     $("#speak-toggle").setAttribute("aria-pressed", String(on));
-    if (!on && "speechSynthesis" in window) speechSynthesis.cancel();
+    if (!on) stopSpeaking();
   }
 
   // ----------------------------------------------------------------- toasts
@@ -233,11 +504,27 @@
     scrollChat();
   }
 
-  function addBot(text, { source, lang } = {}) {
+  function addBot(text, { source, lang, exhibit = null } = {}) {
     const meta = el("div", { class: "meta" },
       el("button", { type: "button", onclick: () => speak(text, { force: true, lang }) }, "🔊 " + t("replay")),
+      exhibit ? el("button", { type: "button", onclick: () => openExhibit(exhibit.id) }, "📄 " + t("details_btn")) : null,
       source === "offline" ? el("span", {}, "· " + t("offline_mode")) : null);
-    messages().append(el("li", { class: "msg bot" }, el("span", {}, text), meta));
+
+    if (exhibit) {
+      const mediaEl = createExhibitMediaElement(exhibit, { className: "exhibit-chat-media", showCaption: false });
+      const card = el("div", { class: "exhibit-chat-card" },
+        mediaEl,
+        el("div", { class: "exhibit-chat-head" },
+          el("span", { class: "exhibit-chat-title" }, exhibit.nume || exhibit.name || ""),
+          exhibit.categorie ? el("span", { class: "exhibit-chat-badge" }, exhibit.categorie) : null
+        ),
+        el("span", {}, text),
+        meta
+      );
+      messages().append(el("li", { class: "msg bot" }, card));
+    } else {
+      messages().append(el("li", { class: "msg bot" }, el("span", {}, text), meta));
+    }
     scrollChat();
   }
 
@@ -281,7 +568,16 @@
       done();
       if (!ok || !data) { addSystem(status === 422 ? "⚠" : t("net_error"), { warn: true }); return; }
       if (data.session_id) { state.sessionId = data.session_id; store.set("sessionId", data.session_id); }
-      addBot(data.reply_text, { source: data.source });
+
+      let cardExhibit = null;
+      if (data.action_status !== "accepted") {
+        const mentioned = detectMentionedExhibit(text);
+        if (mentioned) {
+          cardExhibit = await getExhibit(mentioned.id).catch(() => mentioned);
+        }
+      }
+
+      addBot(data.reply_text, { source: data.source, exhibit: cardExhibit });
       speak(data.reply_text);
       if (data.action_status === "accepted" && data.plan) {
         markMyPlan(data.plan);
@@ -331,6 +627,7 @@
 
   // ------------------------------------------------------------------ speech out
   let voices = [];
+  let speechRunId = 0;
   function loadVoices() { if ("speechSynthesis" in window) voices = speechSynthesis.getVoices(); }
   if ("speechSynthesis" in window) {
     loadVoices();
@@ -356,22 +653,81 @@
     return chunks;
   }
 
+  function findWordEnd(str, start) {
+    let i = start;
+    while (i < str.length && !/[\s.,!?;:()«»„”"']/.test(str[i])) i++;
+    return i > start ? i : Math.min(str.length, start + 1);
+  }
+
   function speak(text, { force = false, lang = null } = {}) {
     if (!("speechSynthesis" in window) || !text) return;
     if (!state.autoSpeak && !force) return;
     const l = lang || state.lang;
+    const runId = ++speechRunId;
     speechSynthesis.cancel();
+
+    const fullText = text.replace(/\s+/g, " ").trim();
     const voice = pickVoice(l);
-    splitForSpeech(text).forEach((chunk) => {
+    const chunks = splitForSpeech(fullText);
+    let offset = 0;
+
+    setCaptionState("speaking", fullText, { wordStart: -1, wordEnd: -1 });
+
+    chunks.forEach((chunk, idx) => {
+      const chunkStart = fullText.indexOf(chunk.trim(), offset);
+      const baseOffset = chunkStart >= 0 ? chunkStart : offset;
+      offset = baseOffset + chunk.length;
+
       const u = new SpeechSynthesisUtterance(chunk);
       u.lang = l === "ro" ? "ro-RO" : "en-US";
       if (voice) u.voice = voice;
       u.rate = state.profile === "visually_impaired" ? 0.95 : 1.0;
       u.pitch = state.profile === "kids" ? 1.2 : 1.0;
+
+      u.onstart = () => {
+        if (runId !== speechRunId) return;
+        setCaptionState("speaking", fullText, {
+          wordStart: baseOffset,
+          wordEnd: Math.min(fullText.length, baseOffset + chunk.trim().length),
+        });
+      };
+
+      u.onboundary = (ev) => {
+        if (runId !== speechRunId) return;
+        if (ev.name === "word" || typeof ev.charIndex === "number") {
+          const wStart = baseOffset + (ev.charIndex || 0);
+          const wEnd = (typeof ev.charLength === "number" && ev.charLength > 0)
+            ? Math.min(fullText.length, wStart + ev.charLength)
+            : findWordEnd(fullText, wStart);
+          setCaptionState("speaking", fullText, { wordStart: wStart, wordEnd: wEnd });
+        }
+      };
+
+      u.onend = () => {
+        if (runId !== speechRunId) return;
+        if (idx === chunks.length - 1) {
+          setCaptionState("idle", fullText, { wordStart: -1, wordEnd: -1, autoClearMs: 3500 });
+        }
+      };
+
+      u.onerror = () => {
+        if (runId !== speechRunId) return;
+        if (idx === chunks.length - 1) {
+          setCaptionState("idle", "", { autoClearMs: 0 });
+        }
+      };
+
       speechSynthesis.speak(u);
     });
   }
-  function stopSpeaking() { if ("speechSynthesis" in window) speechSynthesis.cancel(); }
+
+  function stopSpeaking() {
+    speechRunId++;
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    if (state.caption.mode === "speaking") {
+      setCaptionState("idle", "", { autoClearMs: 0 });
+    }
+  }
 
   let audioUnlocked = false;
   document.addEventListener("pointerdown", () => {
@@ -421,25 +777,39 @@
     recognizer.maxAlternatives = 1;
     const input = $("#chat-input");
     let finalText = "";
-    recognizer.onstart = () => { listening = true; updateMic(); input.placeholder = t("listening"); };
+    recognizer.onstart = () => {
+      listening = true;
+      updateMic();
+      input.placeholder = t("listening");
+      setCaptionState("listening", "");
+    };
     recognizer.onresult = (ev) => {
       let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const r = ev.results[i];
         if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
       }
-      input.value = (finalText + interim).trim();
+      const liveText = (finalText + interim).trim();
+      input.value = liveText;
+      setCaptionState("listening", liveText);
     };
     recognizer.onerror = (ev) => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") toast(t("mic_denied"), { warn: true });
       else if (ev.error === "no-speech") toast(t("mic_nospeech"));
       else if (ev.error !== "aborted") toast(`🎤 ${ev.error}`, { warn: true });
+      setCaptionState("idle", "");
     };
     recognizer.onend = () => {
       listening = false; updateMic();
       input.placeholder = t("ask_ph");
       const text = (finalText || input.value).trim();
-      if (text) { input.value = ""; sendMessage(text); }
+      if (text) {
+        setCaptionState("idle", text, { autoClearMs: 1500 });
+        input.value = "";
+        sendMessage(text);
+      } else {
+        setCaptionState("idle", "");
+      }
     };
     try { recognizer.start(); } catch (err) { toast(String(err), { warn: true }); }
   }
@@ -956,9 +1326,9 @@
     renderTourBar();
     try {
       const ex = await getExhibit(exhibitId);
-      const story = `${ex.nume}: ${describe(ex)}`;
-      addBot(story, { lang: "ro" });
-      speak(story, { lang: "ro" });
+      const desc = describe(ex);
+      addBot(desc, { lang: "ro", exhibit: ex });
+      speak(`${ex.nume}: ${desc}`, { lang: "ro" });
     } catch {
       /* fallback if exhibit details cannot be loaded */
     }
@@ -1217,7 +1587,19 @@
     const ex = await getExhibit(id);
     $("#sheet-cat").textContent = ex.categorie || "";
     $("#sheet-title").textContent = ex.nume;
-    $("#sheet-desc").textContent = describe(ex);
+
+    const descNode = $("#sheet-desc");
+    const mediaEl = createExhibitMediaElement(ex, { className: "sheet-media", showCaption: true });
+    let oldMedia = $("#sheet-media");
+    if (mediaEl) {
+      mediaEl.id = "sheet-media";
+      if (oldMedia) oldMedia.replaceWith(mediaEl);
+      else if (descNode && descNode.parentNode) descNode.parentNode.insertBefore(mediaEl, descNode);
+    } else if (oldMedia) {
+      oldMedia.remove();
+    }
+
+    descNode.textContent = describe(ex);
     $("#sheet-facts").replaceChildren(...(ex.fapte_verificate || []).map((f) => el("li", {}, f)));
     $("#sheet-src").textContent = ex.sursa_oficiala || "—";
     $("#sheet-lang-note").hidden = state.lang === "ro";
@@ -1283,6 +1665,7 @@
   }
 
   async function init() {
+    ensureCaptionPanel();
     wire();
     setRadio("#lang-switch", "lang", state.lang);
     setRadio("#profile-switch", "profile", state.profile);

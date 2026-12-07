@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#7a1f1f">
+  <title>ThreeCore — Ghid Turistic Inteligent</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%237a1f1f'/%3E%3Cpath d='M16 5l9 11-9 11-9-11z' fill='%23f4ead8'/%3E%3Cpath d='M16 11l4 5-4 5-4-5z' fill='%23111'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="profile-standard">
+  <a class="skip-link" href="#chat-input" data-i18n="skip">Sari la conversație</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3l11 13-11 13L5 16z"/><path class="inner" d="M16 10l5 6-5 6-5-6z"/></svg>
+      <div>
+        <h1>ThreeCore</h1>
+        <p class="museum" id="museum-name" data-i18n="subtitle">Ghid turistic inteligent</p>
+      </div>
+    </div>
+    <div class="conn" id="conn" role="status" aria-live="polite">
+      <span class="dot"></span><span class="conn-label" data-i18n="connecting">Conectare…</span>
+    </div>
+  </header>
+
+  <section class="settings" aria-label="Setări" data-i18n-aria="settings">
+    <div class="seg" role="radiogroup" aria-label="Limba" data-i18n-aria="language" id="lang-switch">
+      <button type="button" role="radio" data-lang="ro" aria-checked="true">RO</button>
+      <button type="button" role="radio" data-lang="en" aria-checked="false">EN</button>
+    </div>
+    <div class="seg seg-profile" role="radiogroup" aria-label="Mod vizitator" data-i18n-aria="profile" id="profile-switch">
+      <button type="button" role="radio" data-profile="standard" aria-checked="true" data-i18n="p_standard">Standard</button>
+      <button type="button" role="radio" data-profile="visually_impaired" aria-checked="false" data-i18n="p_vi">Nevăzători</button>
+      <button type="button" role="radio" data-profile="kids" aria-checked="false" data-i18n="p_kids">Copii</button>
+    </div>
+    <button type="button" class="icon-toggle" id="speak-toggle" aria-pressed="true" title="Voce" data-i18n-title="voice_out">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="wave" d="M16 8.5a4.5 4.5 0 0 1 0 7M18.5 6a8 8 0 0 1 0 12" fill="none" stroke-width="2" stroke-linecap="round"/></svg>
+      <span class="sr-only" data-i18n="voice_out">Citire cu voce</span>
+    </button>
+  </section>
+
+  <main class="layout">
+    <section class="panel map-panel" aria-labelledby="map-title">
+      <div class="robot-bar">
+        <div class="robot-status" id="robot-status" role="status" aria-live="polite">
+          <span class="badge" id="robot-badge" data-i18n="idle">În repaus</span>
+          <span class="status-text" id="robot-status-text"></span>
+        </div>
+        <button type="button" class="stop-btn" id="stop-btn" data-i18n="stop">STOP</button>
+      </div>
+
+      <h2 id="map-title" class="sr-only" data-i18n="map">Harta muzeului</h2>
+      <div class="map-wrap">
+        <svg id="map" class="map" role="img" aria-labelledby="map-title"></svg>
+        <p class="map-hint" data-i18n="map_hint">Atinge un exponat pentru detalii</p>
+      </div>
+
+      <div class="exhibit-list" id="exhibit-list" aria-label="Exponate" data-i18n-aria="exhibits"></div>
+
+      <details class="manual" id="manual">
+        <summary data-i18n="manual">Control manual</summary>
+        <div class="pad" role="group" aria-label="Control manual" data-i18n-aria="manual">
+          <button type="button" data-move="ROT_L" data-amount="45" class="rot" aria-label="Rotire stânga" data-i18n-aria="rot_l">⟲</button>
+          <button type="button" data-move="FWD" data-amount="20" aria-label="Înainte" data-i18n-aria="fwd">▲</button>
+          <button type="button" data-move="ROT_R" data-amount="45" class="rot" aria-label="Rotire dreapta" data-i18n-aria="rot_r">⟳</button>
+          <button type="button" data-move="LEFT" data-amount="20" aria-label="Lateral stânga" data-i18n-aria="left">◀</button>
+          <button type="button" class="pad-stop" data-move="STOP" aria-label="Stop" data-i18n-aria="stop">■</button>
+          <button type="button" data-move="RIGHT" data-amount="20" aria-label="Lateral dreapta" data-i18n-aria="right">▶</button>
+          <span></span>
+          <button type="button" data-move="BACK" data-amount="20" aria-label="Înapoi" data-i18n-aria="back">▼</button>
+          <span></span>
+        </div>
+        <p class="pad-note" data-i18n="pad_note">Pas: 20 cm / 45°</p>
+        <div class="pad-tools">
+          <button type="button" class="ghost" id="reset-pose" data-i18n="reset_pose">Robotul e la start: resetează poziția</button>
+          <button type="button" class="ghost" id="sim-obstacle" hidden data-i18n="sim_obstacle">Simulează obstacol</button>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel chat-panel" aria-labelledby="chat-title">
+      <h2 id="chat-title" class="sr-only" data-i18n="chat">Conversație</h2>
+      <ol class="messages" id="messages" aria-live="polite" aria-relevant="additions"></ol>
+      <div class="chips" id="chips"></div>
+      <form class="composer" id="composer" autocomplete="off">
+        <button type="button" class="mic" id="mic-btn" aria-pressed="false" aria-label="Vorbește" data-i18n-aria="speak">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4" fill="none" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+        <label for="chat-input" class="sr-only" data-i18n="ask">Întreabă ghidul</label>
+        <input id="chat-input" type="text" maxlength="1000" enterkeyhint="send" placeholder="Întreabă ghidul…" data-i18n-ph="ask_ph">
+        <button type="submit" class="send" id="send-btn" aria-label="Trimite" data-i18n-aria="send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5L21 3l-6.5 18-3-7.5z"/></svg>
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <dialog class="sheet" id="exhibit-sheet" aria-labelledby="sheet-title">
+    <form method="dialog" class="sheet-close-form"><button class="sheet-close" aria-label="Închide" data-i18n-aria="close">✕</button></form>
+    <p class="sheet-cat" id="sheet-cat"></p>
+    <h2 id="sheet-title"></h2>
+    <p class="sheet-desc" id="sheet-desc"></p>
+    <h3 data-i18n="facts">Fapte verificate</h3>
+    <ul class="sheet-facts" id="sheet-facts"></ul>
+    <p class="sheet-src"><span data-i18n="source">Sursa</span>: <span id="sheet-src"></span></p>
+    <p class="sheet-lang-note" id="sheet-lang-note" data-i18n="ro_only">Textul verificat este disponibil în limba română.</p>
+    <div class="sheet-actions">
+      <button type="button" class="primary" id="sheet-go" data-i18n="go_there">Mergi acolo</button>
+      <button type="button" class="ghost" id="sheet-listen" data-i18n="listen">Ascultă</button>
+      <button type="button" class="ghost" id="sheet-ask" data-i18n="ask_more">Întreabă ghidul</button>
+    </div>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="assertive"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

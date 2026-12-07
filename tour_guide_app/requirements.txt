@@ -1,0 +1,11 @@
+# Python 3.10+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+httpx>=0.27
+pydantic>=2.7
+python-dotenv>=1.0
+cryptography>=42      # self-signed HTTPS certificate (microphone on phones)
+segno>=1.6            # QR code for the jury (/qr)
+
+# tests (optional)
+pytest>=8.0

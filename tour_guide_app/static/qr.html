@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ThreeCore — Scanează / Scan</title>
+  <style>
+    :root { --red: #7a1f1f; --ink: #1d1814; --bg: #f4ecdf; --muted: #6d6157; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; font: 18px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); display: grid; place-items: center; }
+    main { text-align: center; padding: 24px; max-width: 980px; }
+    h1 { font: 700 clamp(28px, 4vw, 48px)/1.1 Georgia, serif; margin: 0 0 6px; color: var(--red); }
+    .sub { margin: 0 0 24px; color: var(--muted); font-size: clamp(16px, 2vw, 22px); }
+    .codes { display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; align-items: flex-start; }
+    figure { margin: 0; background: #fff; padding: 18px; border-radius: 18px; box-shadow: 0 10px 30px rgba(40, 20, 10, .12); }
+    figure.main img { width: min(56vh, 420px); }
+    figure.alt img { width: min(30vh, 220px); }
+    img { display: block; height: auto; image-rendering: pixelated; }
+    figcaption { margin-top: 10px; font-weight: 700; word-break: break-all; }
+    figcaption small { display: block; font-weight: 400; color: var(--muted); margin-top: 4px; }
+    .note { margin: 24px auto 0; max-width: 720px; color: var(--muted); font-size: 16px; }
+    .note b { color: var(--ink); }
+    .err { color: #b3261e; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ThreeCore — Ghid Turistic Inteligent</h1>
+    <p class="sub">Scanează codul cu telefonul · Scan the code with your phone</p>
+    <div class="codes" id="codes"><p>…</p></div>
+    <p class="note" id="note"></p>
+  </main>
+  <script>
+    (async () => {
+      const codes = document.getElementById("codes");
+      const note = document.getElementById("note");
+      function figure(url, cls, caption) {
+        const fig = document.createElement("figure"); fig.className = cls;
+        const img = document.createElement("img");
+        img.alt = "QR: " + url;
+        img.src = "/api/qr.svg?url=" + encodeURIComponent(url);
+        img.onerror = () => { img.replaceWith(Object.assign(document.createElement("p"), { className: "err", textContent: "QR indisponibil (pip install segno)" })); };
+        const cap = document.createElement("figcaption");
+        cap.append(url, Object.assign(document.createElement("small"), { textContent: caption }));
+        fig.append(img, cap);
+        return fig;
+      }
+      async function refresh() {
+        try {
+          const res = await fetch("/api/urls"); const u = await res.json();
+          codes.replaceChildren();
+          if (u.https && u.https.length) {
+            codes.append(figure(u.https[0], "main", "cu voce · with voice"));
+            if (u.http && u.http.length) codes.append(figure(u.http[0], "alt", "doar text · text only"));
+            note.innerHTML = "La primul acces telefonul afișează un avertisment de securitate (certificat local): apăsați <b>Avansat → Continuați</b>. "
+              + "· On first visit the phone shows a security warning (local certificate): tap <b>Advanced → Proceed</b>.";
+          } else if (u.http && u.http.length) {
+            codes.append(figure(u.http[0], "main", "doar text · text only"));
+            note.textContent = "HTTPS dezactivat: comenzile vocale nu vor funcționa pe telefoane. · HTTPS is off: voice input will not work on phones.";
+          } else {
+            codes.replaceChildren(Object.assign(document.createElement("p"), { className: "err", textContent: "Laptopul nu este conectat la rețea. · The laptop has no network address." }));
+          }
+        } catch {
+          codes.replaceChildren(Object.assign(document.createElement("p"), { className: "err", textContent: "Server indisponibil · Server unavailable" }));
+        }
+      }
+      await refresh();
+      setInterval(refresh, 30000);
+    })();
+  </script>
+</body>
+</html>

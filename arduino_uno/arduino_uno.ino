@@ -2,24 +2,39 @@
  * ThreeCore — Tier 1: Arduino Uno + QGPMaker MotorShield V5.3 (4x TB67H450 via PCA9685)
  * ---------------------------------------------------------------------------------
  *  - Omnidirectional Mecanum moves: FWD, BACK, LEFT, RIGHT, ROT_L, ROT_R, STOP
- *  - Watchdog: every move stops by itself after duration_ms (and on STOP)
- *  - HC-SR04 on the front: FWD stops if an obstacle is closer than OBSTACLE_CM
+ *  - Gentle start: every move ramps its speed up over RAMP_MS (less wheel slip and drift)
+ *  - Watchdog: every move stops by itself once the motors ran for duration_ms (and on STOP)
+ *  - HC-SR04 on the front (D2/D3) + buzzer (D8):
+ *      * collision avoidance during FWD: obstacle closer than OBSTACLE_CM -> pause, wait
+ *        WAIT_BEFORE_BUZZ_MS, then beep until the way is clear, then finish the remaining
+ *        distance; after BLOCKED_GIVE_UP_MS the move is cancelled (ACK:OBSTACLE)
+ *      * APPROACH: drive forward/back until the exhibit stand is exactly TARGET cm away
+ *      * DIST: current distance reading (for position correction on the laptop)
  *  - UART link to the ESP32 bridge (SoftwareSerial, 9600 bps, '\n'-terminated)
  *
- *  Contract 3 (ESP32 -> Arduino):   CMD:<ACTION>,<SPEED 0-255>,<DURATION_MS 100-10000>\n
- *                                   CMD:STOP,0,0\n
- *  Replies (Arduino -> ESP32):      ACK:OK,<elapsed_ms>\n        move finished / interrupted by STOP
- *                                   ACK:OBSTACLE,<elapsed_ms>\n  stopped early by the ultrasonic sensor
- *                                   ACK:ERR\n                    invalid command / busy / motor shield missing
- *                                   BOOT\n                       sent once after every reset
- *  ",<elapsed_ms>" extends the team contract so the laptop's map stays exact after an
- *  interruption. A parser that only looks at "ACK:OK" / "ACK:OBSTACLE" still works.
+ *  ESP32 -> Arduino
+ *    CMD:<ACTION>,<SPEED 0-255>,<DURATION_MS 100-10000>   timed move (Contract 3)
+ *    CMD:STOP,0,0                                         stop now
+ *    CMD:APPROACH,<SPEED>,<MAX_MS 100-10000>,<TARGET_CM>  stop exactly TARGET_CM before the object ahead
+ *    CMD:DIST,0,0                                         ask for the current distance
+ *  Arduino -> ESP32
+ *    ACK:OK,<elapsed_ms>            timed move finished / interrupted by STOP
+ *    ACK:OBSTACLE,<elapsed_ms>      FWD cancelled: blocked longer than BLOCKED_GIVE_UP_MS
+ *    ACK:OK,<elapsed_ms>,<cm>       APPROACH reached the target distance (cm = final reading)
+ *    ACK:TIMEOUT,<elapsed_ms>,<cm>  APPROACH used MAX_MS without reaching it (cm = -1: nothing seen)
+ *    ACK:ERR                        invalid command / busy / motor shield missing
+ *    DIST:<cm>                      reply to CMD:DIST (-1 = nothing within ~2 m)
+ *    EVT:PAUSED,<cm> | EVT:BUZZER | EVT:RESUMED   FWD waiting for an obstacle (informational)
+ *    BOOT                           sent once after every reset
+ *  elapsed_ms is always the time the motors really ran (pauses excluded), so the laptop's
+ *  dead reckoning stays correct.
  *
- *  STOP while a move runs -> exactly ONE reply ("ACK:OK,<elapsed>") that closes that move.
+ *  STOP while a move runs -> exactly ONE reply (ACK:OK,<elapsed>[,<cm>]) that closes that move.
  *  STOP while idle        -> "ACK:OK,0".
  *
- *  USB Serial Monitor (115200 baud, "Newline"): same commands with or without "CMD:",
- *  plus HELP, STATUS, DIST and TEST (spins each wheel forward in turn to check wiring).
+ *  USB Serial Monitor (115200 baud, "Newline"): same commands with or without "CMD:"
+ *  (e.g. "FWD,160,1500", "APPROACH,120,6000,15"), plus HELP, STATUS, DIST, BEEP,
+ *  TEST (spins each wheel forward in turn) and TRIM (per-wheel power, e.g. "TRIM M3 112").
  *
  *  No external libraries: the PCA9685 is driven directly over I2C (A4 = SDA, A5 = SCL).
  */
@@ -30,25 +45,61 @@
 #include <string.h>
 
 // =============================== CONFIGURATION ===================================
-// --- UART to ESP32 (free analog pins; A0/A1 are used by the ultrasonic sensor) -----
+// --- UART to ESP32 ---------------------------------------------------------------------
 #define ESP_RX_PIN        A2      // Arduino RX  <-  ESP32 GPIO17 (TX2), 3.3 V is enough
 #define ESP_TX_PIN        A3      // Arduino TX  ->  1k/2k divider  ->  ESP32 GPIO16 (RX2)
 #define ESP_BAUD          9600
 #define USB_BAUD          115200
 
 // --- HC-SR04 ultrasonic sensor (front) -------------------------------------------------
-#define US_TRIG_PIN       A0
-#define US_ECHO_PIN       A1
-#define OBSTACLE_CM       20      // stop FWD when something is closer than this
-#define OBSTACLE_CONFIRM  2       // consecutive close readings needed (filters glitches)
-#define US_PERIOD_MS      60      // HC-SR04 needs >= 60 ms between pings
-#define US_IDLE_PERIOD_MS 200     // slower polling while not moving forward
-#define US_TIMEOUT_US     6000UL  // ~1 m: anything farther counts as "clear"
+#define US_TRIG_PIN       2
+#define US_ECHO_PIN       3
+#define US_TIMEOUT_US     12000UL // ~2 m: no echo within this time = nothing in range
+#define US_FAST_PERIOD_MS 50      // ping interval while driving forward / approaching / paused
+#define US_IDLE_PERIOD_MS 200     // ping interval otherwise (keeps DIST fresh)
+
+// --- Collision avoidance (FWD moves) -----------------------------------------------------
+#define OBSTACLE_CM         20    // pause FWD when something is closer than this
+#define OBSTACLE_CONFIRM    2     // consecutive close readings before pausing (filters glitches)
+#define CLEAR_CONFIRM       4     // consecutive clear readings before continuing (~0.2 s)
+#define WAIT_BEFORE_BUZZ_MS 5000  // wait silently this long, then start beeping
+#define BLOCKED_GIVE_UP_MS  30000 // still blocked after this -> cancel the move (ACK:OBSTACLE)
+
+// --- Buzzer (passive, driven with tone()) ------------------------------------------------
+#define BUZZER_PIN        8
+#define BUZZER_HZ         2000
+#define BEEP_ON_MS        200
+#define BEEP_OFF_MS       300
+
+// --- APPROACH (precise stop in front of an exhibit stand) --------------------------------
+#define APPROACH_TOL_CM     1     // stop when |distance - target| <= this
+#define APPROACH_SLOW_ZONE  12    // within target + this many cm: drive at APPROACH_SLOW_PWM
+#define APPROACH_SLOW_PWM   90    // slow final approach (raise if the motors stall)
+#define APPROACH_MIN_CM     5     // targets below this are rejected (sensor blind zone ~3 cm)
 
 // --- Motor shield ------------------------------------------------------------------------
 #define PCA9685_ADDR      0x00    // 0x00 = auto-detect (tries 0x60..0x63, 0x40..0x43)
 #define PWM_FREQ_HZ       1600
 #define BRAKE_MS          150     // active brake after every stop, then coast
+
+// --- Per-wheel power correction (percent of the requested speed) ----------------------------
+// Compensates motors that are weaker/stronger than the others (robot drifts instead of going
+// straight). >100 = more power for that wheel. Tune live with "TRIM M3 112" in the Serial
+// Monitor, then copy the final values here (live changes are lost on reset).
+#define M1_TRIM_PCT       100     // front-left
+#define M2_TRIM_PCT       100     // rear-left
+#define M3_TRIM_PCT       100     // rear-right
+#define M4_TRIM_PCT       100     // front-right
+#define TRIM_MIN_PCT      50
+#define TRIM_MAX_PCT      150
+
+// --- Gentle start (soft start) -----------------------------------------------------------
+// Every move starts at RAMP_START_PWM and rises linearly to the requested speed in RAMP_MS.
+// The ramp is part of duration_ms, so the laptop's calibration (ms per cm / per degree)
+// already includes it — re-measure the calibration after changing these values.
+#define RAMP_MS           150     // 0 = off (instant start)
+#define RAMP_START_PWM    60      // below ~50-60 the motors barely turn, so start here
+#define RAMP_STEP_MS      10      // speed update interval during the ramp
 
 // PCA9685 channels driving each TB67H450 (IN1, IN2) — from the V5.3 schematic
 #define M1_IN1 8                  // M1 = front-left
@@ -62,14 +113,14 @@
 
 // Set to 1 for any wheel that spins backwards on "TEST" (depends on motor wiring)
 #define M1_INVERT 0
-#define M2_INVERT 0
-#define M3_INVERT 0
+#define M2_INVERT 1
+#define M3_INVERT 1
 #define M4_INVERT 0
 
-// --- Command limits (Contract 2/3) ---------------------------------------------------------
+// --- Command limits ----------------------------------------------------------------------
 #define MIN_DURATION_MS   100
 #define MAX_DURATION_MS   10000
-#define CMD_LINE_MAX          40
+#define CMD_LINE_MAX      40
 // ===========================================================================================
 
 SoftwareSerial espSerial(ESP_RX_PIN, ESP_TX_PIN);
@@ -79,38 +130,59 @@ enum Wheel : uint8_t { FL = 0, RL = 1, RR = 2, FR = 3 };
 const uint8_t WHEEL_IN1[4]    = {M1_IN1, M2_IN1, M3_IN1, M4_IN1};
 const uint8_t WHEEL_IN2[4]    = {M1_IN2, M2_IN2, M3_IN2, M4_IN2};
 const bool    WHEEL_INVERT[4] = {M1_INVERT, M2_INVERT, M3_INVERT, M4_INVERT};
+uint8_t       wheelTrim[4]    = {M1_TRIM_PCT, M2_TRIM_PCT, M3_TRIM_PCT, M4_TRIM_PCT};
 
-enum Action : uint8_t { ACT_FWD, ACT_BACK, ACT_LEFT, ACT_RIGHT, ACT_ROT_L, ACT_ROT_R, ACT_STOP, ACT_INVALID };
-const char *const ACTION_NAMES[] = {"FWD", "BACK", "LEFT", "RIGHT", "ROT_L", "ROT_R", "STOP"};
+enum Action : uint8_t { ACT_FWD, ACT_BACK, ACT_LEFT, ACT_RIGHT, ACT_ROT_L, ACT_ROT_R, ACT_STOP,
+                        ACT_APPROACH, ACT_DIST, ACT_INVALID };
+const char *const ACTION_NAMES[] = {"FWD", "BACK", "LEFT", "RIGHT", "ROT_L", "ROT_R", "STOP",
+                                    "APPROACH", "DIST"};
 
 // Mecanum mixing (rollers in "X" seen from above). Sign per wheel: FL, RL, RR, FR
 const int8_t MIX[6][4] = {
   /* FWD   */ {+1, +1, +1, +1},
   /* BACK  */ {-1, -1, -1, -1},
-  /* LEFT  */ {-1, +1, -1, +1},
-  /* RIGHT */ {+1, -1, +1, -1},
+  /* LEFT  */ {+1, -1, +1, -1},
+  /* RIGHT */ {-1, +1, -1, +1},   // -1, +1, -1, +1
   /* ROT_L */ {-1, -1, +1, +1},   // counter-clockwise
   /* ROT_R */ {+1, +1, -1, -1},   // clockwise
 };
 
 enum Source : uint8_t { SRC_ESP, SRC_USB };
+enum Phase  : uint8_t { PH_DRIVING, PH_PAUSED };
 
 struct Move {
   bool     active;
-  uint8_t  action;
+  uint8_t  action;      // ACT_FWD..ACT_ROT_R, or ACT_APPROACH
   uint8_t  speed;
-  uint16_t duration;
-  uint32_t startMs;
+  uint16_t duration;    // timed moves: motor time; APPROACH: max motor time
+  uint32_t runMs;       // motor time accumulated before the current driving phase
+  uint32_t segStart;    // start of the current driving phase
+  Phase    phase;
   Source   src;
-} mv = {false, ACT_STOP, 0, 0, 0, SRC_ESP};
+  // collision avoidance
+  uint32_t pauseStart;
+  uint8_t  clearCount;
+  bool     buzzing;
+  // approach
+  uint8_t  target;
+  uint8_t  driveAction; // ACT_FWD / ACT_BACK currently applied during APPROACH
+  uint8_t  drivePwm;
+} mv;
 
 uint8_t  pcaAddr = 0;
 uint32_t brakeUntil = 0;
 bool     braking = false;
 uint32_t lastPingMs = 0;
 int      lastDistanceCm = -1;          // -1 = nothing within range
-uint32_t lastDistanceMs = 0;
+int      distHistory[3] = {-1, -1, -1}; // last readings, for the median filter
+int      filteredCm = -1;              // median of distHistory
 uint8_t  closeCount = 0;
+uint16_t rampLen = 0;                  // ramp length of the current driving phase (0 = none)
+uint32_t lastRampMs = 0;
+bool     beepOn = false;
+uint32_t beepToggleMs = 0;
+
+void approachStep(int cm);             // defined below
 
 char espLine[CMD_LINE_MAX + 1]; uint8_t espLen = 0; bool espOverflow = false;
 char usbLine[CMD_LINE_MAX + 1]; uint8_t usbLen = 0; bool usbOverflow = false;
@@ -118,21 +190,37 @@ char usbLine[CMD_LINE_MAX + 1]; uint8_t usbLen = 0; bool usbOverflow = false;
 // ------------------------------------------------------------------------------ helpers
 Stream &out(Source s) { return s == SRC_ESP ? (Stream &)espSerial : (Stream &)Serial; }
 
-void sendAck(Source s, const char *status, int32_t elapsed) {
+// "ACK:<status>[,<elapsed>[,<cm>]]"  (elapsed < 0: omitted; withCm: append cm)
+void sendAckFull(Source s, const char *status, int32_t elapsed, bool withCm, int cm) {
   Stream &o = out(s);
   o.print(F("ACK:"));
   o.print(status);
   if (elapsed >= 0) { o.print(','); o.print(elapsed); }
+  if (withCm)       { o.print(','); o.print(cm); }
   o.print('\n');
   if (s == SRC_ESP) {                        // mirror to USB for debugging
     Serial.print(F("-> ESP ACK:")); Serial.print(status);
     if (elapsed >= 0) { Serial.print(','); Serial.print(elapsed); }
+    if (withCm)       { Serial.print(','); Serial.print(cm); }
     Serial.println();
   }
 }
 
+// Informational event for the ESP32 (only sent when the move came from the ESP32)
+void sendEvent(const char *name, int value, bool withValue) {
+  Serial.print(F("EVT:")); Serial.print(name);
+  if (withValue) { Serial.print(','); Serial.print(value); }
+  Serial.println();
+  if (!mv.active || mv.src != SRC_ESP) return;
+  espSerial.print(F("EVT:")); espSerial.print(name);
+  if (withValue) { espSerial.print(','); espSerial.print(value); }
+  espSerial.print('\n');
+}
+
+void sendAck(Source s, const char *status, int32_t elapsed) { sendAckFull(s, status, elapsed, false, -1); }
+
 uint8_t parseAction(const char *s) {
-  for (uint8_t i = 0; i <= ACT_STOP; i++) {
+  for (uint8_t i = 0; i < ACT_INVALID; i++) {
     if (strcasecmp(s, ACTION_NAMES[i]) == 0) return i;
   }
   return ACT_INVALID;
@@ -211,8 +299,14 @@ void setWheel(uint8_t w, int16_t speed) {
   else                { pcaSetDuty(WHEEL_IN1[w], 0);    pcaSetDuty(WHEEL_IN2[w], 0); }   // coast
 }
 
+// Requested speed scaled by the wheel's power correction (capped at 255)
+int16_t trimmed(uint8_t w, uint8_t speed) {
+  uint16_t s = (uint16_t)speed * wheelTrim[w] / 100;
+  return s > 255 ? 255 : (int16_t)s;
+}
+
 void driveAction(uint8_t action, uint8_t speed) {
-  for (uint8_t w = 0; w < 4; w++) setWheel(w, (int16_t)MIX[action][w] * speed);
+  for (uint8_t w = 0; w < 4; w++) setWheel(w, MIX[action][w] * trimmed(w, speed));
   braking = false;
 }
 
@@ -229,6 +323,22 @@ void coastAll() {
   braking = false;
 }
 
+// ---------------------------------------------------------------------------- buzzer
+void buzzerOff() {
+  noTone(BUZZER_PIN);
+  digitalWrite(BUZZER_PIN, LOW);
+  beepOn = false;
+}
+
+// Non-blocking beep pattern, call every loop while it should beep
+void buzzerUpdate(uint32_t now) {
+  if (now - beepToggleMs >= (beepOn ? BEEP_ON_MS : BEEP_OFF_MS)) {
+    beepToggleMs = now;
+    beepOn = !beepOn;
+    if (beepOn) tone(BUZZER_PIN, BUZZER_HZ); else noTone(BUZZER_PIN);
+  }
+}
+
 // ----------------------------------------------------------------------------- sonar
 int readDistanceCm() {
   digitalWrite(US_TRIG_PIN, LOW);
@@ -241,35 +351,129 @@ int readDistanceCm() {
   return (int)(us / 58UL);
 }
 
+// Ping, store, and return the median of the last 3 readings (removes single glitches)
+int pingFiltered() {
+  lastDistanceCm = readDistanceCm();
+  lastPingMs = millis();
+  distHistory[0] = distHistory[1];
+  distHistory[1] = distHistory[2];
+  distHistory[2] = lastDistanceCm;
+  // treat "nothing in range" as very far for the median
+  int a = distHistory[0] < 0 ? 9999 : distHistory[0];
+  int b = distHistory[1] < 0 ? 9999 : distHistory[1];
+  int c = distHistory[2] < 0 ? 9999 : distHistory[2];
+  int m = (a > b) ? ((b > c) ? b : (a > c ? c : a)) : ((a > c) ? a : (b > c ? c : b));
+  filteredCm = m >= 9999 ? -1 : m;
+  return filteredCm;
+}
+
+void resetDistHistory() { distHistory[0] = distHistory[1] = distHistory[2] = -1; filteredCm = -1; }
+
 bool isClose(int cm) { return cm > 0 && cm < OBSTACLE_CM; }
 
 // ------------------------------------------------------------------------- movements
+uint32_t motorTime(uint32_t now) {
+  uint32_t t = mv.runMs + (mv.phase == PH_DRIVING ? now - mv.segStart : 0);
+  return t;
+}
+
+// Start (or continue) driving, with the gentle start ramp
+void beginDriving(uint32_t now) {
+  mv.phase = PH_DRIVING;
+  mv.segStart = now;
+  uint32_t remaining = mv.duration > mv.runMs ? mv.duration - mv.runMs : 0;
+  rampLen = RAMP_MS;
+  if (rampLen > remaining / 3) rampLen = remaining / 3;
+  if (rampLen > 0 && mv.speed > RAMP_START_PWM) {
+    driveAction(mv.action, RAMP_START_PWM);
+    lastRampMs = now;
+  } else {
+    rampLen = 0;
+    driveAction(mv.action, mv.speed);
+  }
+}
+
 void finishMove(const char *status) {
-  uint32_t elapsed = millis() - mv.startMs;
+  uint32_t elapsed = motorTime(millis());
   if (elapsed > mv.duration) elapsed = mv.duration;
+  rampLen = 0;
+  buzzerOff();
   brakeAll();
   mv.active = false;
-  sendAck(mv.src, status, (int32_t)elapsed);
+  if (mv.action == ACT_APPROACH) sendAckFull(mv.src, status, (int32_t)elapsed, true, filteredCm);
+  else                           sendAck(mv.src, status, (int32_t)elapsed);
+}
+
+void pauseForObstacle(uint32_t now, int cm) {
+  if (mv.phase == PH_DRIVING) mv.runMs += now - mv.segStart;
+  mv.phase = PH_PAUSED;
+  mv.pauseStart = now;
+  mv.clearCount = 0;
+  mv.buzzing = false;
+  rampLen = 0;
+  brakeAll();
+  Serial.print(F("OBSTACLE at ")); Serial.print(cm); Serial.println(F(" cm -> waiting"));
+  sendEvent("PAUSED", cm, true);
+}
+
+bool ensureShield(Source src) {
+  if (pcaAddr || pcaInit()) return true;
+  Serial.println(F("!! Motor shield (PCA9685) not found on I2C"));
+  sendAck(src, "ERR", -1);
+  return false;
 }
 
 void startMove(uint8_t action, uint8_t speed, uint16_t duration, Source src) {
   if (mv.active) { sendAck(src, "ERR", -1); return; }                 // one move at a time
-  if (!pcaAddr && !pcaInit()) {
-    Serial.println(F("!! Motor shield (PCA9685) not found on I2C"));
-    sendAck(src, "ERR", -1);
-    return;
-  }
-  if (action == ACT_FWD) {                                            // don't start into a wall
-    int cm = readDistanceCm();
-    lastDistanceCm = cm; lastDistanceMs = millis(); lastPingMs = millis();
-    if (isClose(cm)) { sendAck(src, "OBSTACLE", 0); return; }
-  }
+  if (!ensureShield(src)) return;
+  uint32_t now = millis();
   mv.active = true; mv.action = action; mv.speed = speed; mv.duration = duration;
-  mv.startMs = millis(); mv.src = src;
+  mv.runMs = 0; mv.src = src; mv.buzzing = false;
   closeCount = 0;
-  driveAction(action, speed);
   Serial.print(F("MOVE ")); Serial.print(ACTION_NAMES[action]); Serial.print(' ');
   Serial.print(speed); Serial.print(' '); Serial.println(duration);
+
+  if (action == ACT_FWD) {                                            // don't start into an obstacle
+    resetDistHistory();
+    int cm = readDistanceCm();
+    lastDistanceCm = cm; lastPingMs = millis();
+    if (isClose(cm)) { mv.phase = PH_DRIVING; mv.segStart = now; pauseForObstacle(now, cm); return; }
+  }
+  beginDriving(now);
+}
+
+void startApproach(uint8_t speed, uint16_t maxMs, uint8_t target, Source src) {
+  if (mv.active) { sendAck(src, "ERR", -1); return; }
+  if (!ensureShield(src)) return;
+  mv.active = true; mv.action = ACT_APPROACH; mv.speed = speed; mv.duration = maxMs;
+  mv.runMs = 0; mv.src = src; mv.target = target; mv.buzzing = false;
+  mv.phase = PH_DRIVING; mv.segStart = millis();
+  mv.driveAction = ACT_INVALID; mv.drivePwm = 0;
+  rampLen = 0;
+  resetDistHistory();
+  for (uint8_t i = 0; i < 3; i++) { pingFiltered(); delay(15); }     // prime the median filter
+  Serial.print(F("APPROACH to ")); Serial.print(target); Serial.println(F(" cm"));
+  mv.segStart = millis();
+  approachStep(pingFiltered());
+}
+
+// One control step of APPROACH, given the filtered distance
+void approachStep(int cm) {
+  uint8_t dirAction;
+  uint8_t pwm;
+  if (cm < 0) {                                      // nothing in range yet: keep searching forward
+    dirAction = ACT_FWD; pwm = mv.speed;
+  } else {
+    int err = cm - (int)mv.target;
+    if (err <= APPROACH_TOL_CM && err >= -APPROACH_TOL_CM) { finishMove("OK"); return; }
+    if (err > 0) { dirAction = ACT_FWD;  pwm = err > APPROACH_SLOW_ZONE ? mv.speed : APPROACH_SLOW_PWM; }
+    else         { dirAction = ACT_BACK; pwm = APPROACH_SLOW_PWM; }
+    if (pwm > mv.speed) pwm = mv.speed;
+  }
+  if (dirAction != mv.driveAction || pwm != mv.drivePwm) {
+    mv.driveAction = dirAction; mv.drivePwm = pwm;
+    driveAction(dirAction, pwm);
+  }
 }
 
 void stopCommand(Source src) {
@@ -278,23 +482,67 @@ void stopCommand(Source src) {
     finishMove("OK");                                  // closes the interrupted move
     if (src != moveSrc) sendAck(src, "OK", 0);         // STOP from the other port: answer it too
   } else {
+    buzzerOff();
     brakeAll();
     sendAck(src, "OK", 0);
   }
 }
 
+void distCommand(Source src) {
+  // a reading is taken at least every US_IDLE_PERIOD_MS; refresh if it is getting old
+  if (millis() - lastPingMs > 100) pingFiltered();
+  Stream &o = out(src);
+  o.print(F("DIST:")); o.print(lastDistanceCm); o.print('\n');
+}
+
 // --------------------------------------------------------------------- USB utilities
+void printTrim() {
+  Serial.print(F("TRIM %  M1(FL)=")); Serial.print(wheelTrim[0]);
+  Serial.print(F("  M2(RL)=")); Serial.print(wheelTrim[1]);
+  Serial.print(F("  M3(RR)=")); Serial.print(wheelTrim[2]);
+  Serial.print(F("  M4(FR)=")); Serial.println(wheelTrim[3]);
+  Serial.println(F("(copy the final values into Mx_TRIM_PCT at the top of the sketch)"));
+}
+
+// "TRIM" or "TRIM M3 112" / "TRIM 3 112"
+void trimCommand(char *args) {
+  while (*args == ' ') args++;
+  if (*args == '\0') { printTrim(); return; }
+  if (*args == 'M' || *args == 'm') args++;
+  char *end;
+  long motor = strtol(args, &end, 10);
+  long pct = strtol(end, &end, 10);
+  if (motor < 1 || motor > 4 || pct < TRIM_MIN_PCT || pct > TRIM_MAX_PCT) {
+    Serial.println(F("Usage: TRIM M<1-4> <50-150>   e.g. TRIM M3 112"));
+    return;
+  }
+  wheelTrim[motor - 1] = (uint8_t)pct;
+  if (mv.active && mv.phase == PH_DRIVING && rampLen == 0) {   // apply at once if moving
+    if (mv.action == ACT_APPROACH) { if (mv.driveAction <= ACT_BACK) driveAction(mv.driveAction, mv.drivePwm); }
+    else driveAction(mv.action, mv.speed);
+  }
+  printTrim();
+}
+
 void printHelp() {
   Serial.println(F("Commands: [CMD:]ACTION,SPEED,DURATION_MS  e.g. FWD,160,1500"));
   Serial.println(F("ACTION = FWD BACK LEFT RIGHT ROT_L ROT_R STOP"));
-  Serial.println(F("HELP | STATUS | DIST | TEST (each wheel forward 0.8 s: M1 FL, M2 RL, M3 RR, M4 FR)"));
+  Serial.println(F("APPROACH,SPEED,MAX_MS,TARGET_CM  e.g. APPROACH,120,6000,15"));
+  Serial.println(F("HELP | STATUS | DIST | BEEP | TEST (each wheel forward 0.8 s)"));
+  Serial.println(F("TRIM (show) | TRIM M3 112 (wheel power in %, 50-150; >100 = stronger)"));
 }
 
 void printStatus() {
   Serial.print(F("PCA9685: "));
   if (pcaAddr) { Serial.print(F("0x")); Serial.println(pcaAddr, HEX); } else Serial.println(F("NOT FOUND"));
   Serial.print(F("Distance cm: ")); Serial.println(readDistanceCm());
-  Serial.print(F("Moving: ")); Serial.println(mv.active ? ACTION_NAMES[mv.action] : "no");
+  Serial.print(F("Moving: "));
+  if (!mv.active) Serial.println(F("no"));
+  else {
+    Serial.print(ACTION_NAMES[mv.action]);
+    Serial.println(mv.phase == PH_PAUSED ? F(" (paused: obstacle)") : F(""));
+  }
+  printTrim();
 }
 
 void wheelTest() {
@@ -313,6 +561,14 @@ void wheelTest() {
 }
 
 // ------------------------------------------------------------------------ parsing
+bool parseLong(char *&p, long &value, char expectedEnd) {
+  char *end;
+  value = strtol(p, &end, 10);
+  if (end == p || *end != expectedEnd) return false;
+  p = end + (expectedEnd ? 1 : 0);
+  return true;
+}
+
 void handleLine(char *line, Source src) {
   // trim
   while (*line == ' ' || *line == '\t') line++;
@@ -323,28 +579,36 @@ void handleLine(char *line, Source src) {
   if (src == SRC_USB) {
     if (strcasecmp(line, "HELP") == 0)   { printHelp(); return; }
     if (strcasecmp(line, "STATUS") == 0) { printStatus(); return; }
-    if (strcasecmp(line, "DIST") == 0)   { Serial.print(F("Distance cm: ")); Serial.println(readDistanceCm()); return; }
     if (strcasecmp(line, "TEST") == 0)   { wheelTest(); return; }
+    if (strcasecmp(line, "BEEP") == 0)   { tone(BUZZER_PIN, BUZZER_HZ, 300); return; }
+    if (strncasecmp(line, "TRIM", 4) == 0) { trimCommand(line + 4); return; }
   }
 
   if (strncasecmp(line, "CMD:", 4) == 0) line += 4;
   else if (src == SRC_ESP) { sendAck(src, "ERR", -1); return; }
 
-  // ACTION,SPEED,DURATION  (STOP alone is accepted too)
+  // ACTION[,...]
   char *comma1 = strchr(line, ',');
   if (comma1) *comma1 = '\0';
   uint8_t action = parseAction(line);
   if (action == ACT_STOP) { stopCommand(src); return; }
+  if (action == ACT_DIST) { distCommand(src); return; }
   if (action == ACT_INVALID || !comma1) { sendAck(src, "ERR", -1); return; }
 
-  char *p = comma1 + 1, *end;
-  long speed = strtol(p, &end, 10);
-  if (end == p || *end != ',') { sendAck(src, "ERR", -1); return; }
-  p = end + 1;
-  long duration = strtol(p, &end, 10);
-  if (end == p || *end != '\0') { sendAck(src, "ERR", -1); return; }
+  char *p = comma1 + 1;
+  long speed, duration, target = 0;
+  if (!parseLong(p, speed, ',')) { sendAck(src, "ERR", -1); return; }
+  if (action == ACT_APPROACH) {
+    if (!parseLong(p, duration, ',') || !parseLong(p, target, '\0')) { sendAck(src, "ERR", -1); return; }
+  } else if (!parseLong(p, duration, '\0')) { sendAck(src, "ERR", -1); return; }
+
   if (speed < 0 || speed > 255 || duration < MIN_DURATION_MS || duration > MAX_DURATION_MS) {
     sendAck(src, "ERR", -1);
+    return;
+  }
+  if (action == ACT_APPROACH) {
+    if (target < APPROACH_MIN_CM || target > 200) { sendAck(src, "ERR", -1); return; }
+    startApproach((uint8_t)speed, (uint16_t)duration, (uint8_t)target, src);
     return;
   }
   startMove(action, (uint8_t)speed, (uint16_t)duration, src);
@@ -365,6 +629,67 @@ void readPort(Stream &port, char *buf, uint8_t &len, bool &overflow, Source src)
   }
 }
 
+// ----------------------------------------------------------------------- per-loop work
+void updateRamp(uint32_t now) {
+  if (!rampLen || mv.phase != PH_DRIVING || now - lastRampMs < RAMP_STEP_MS) return;
+  uint32_t t = now - mv.segStart;
+  if (t >= rampLen) {
+    driveAction(mv.action, mv.speed);
+    rampLen = 0;
+  } else {
+    uint8_t pwm = RAMP_START_PWM + (uint8_t)((uint32_t)(mv.speed - RAMP_START_PWM) * t / rampLen);
+    driveAction(mv.action, pwm);
+    lastRampMs = now;
+  }
+}
+
+void updateTimedMove(uint32_t now) {
+  // 1) watchdog: stop once the motors ran for the requested time
+  if (mv.phase == PH_DRIVING && motorTime(now) >= mv.duration) { finishMove("OK"); return; }
+  if (mv.action != ACT_FWD) return;
+
+  // 2) collision avoidance (only forward: the sensor looks forward)
+  if (now - lastPingMs < US_FAST_PERIOD_MS) {
+    if (mv.phase == PH_PAUSED && mv.buzzing) buzzerUpdate(now);
+    return;
+  }
+  int cm = readDistanceCm();
+  lastDistanceCm = cm; lastPingMs = millis();
+
+  if (mv.phase == PH_DRIVING) {
+    closeCount = isClose(cm) ? closeCount + 1 : 0;
+    if (closeCount >= OBSTACLE_CONFIRM) { closeCount = 0; pauseForObstacle(now, cm); }
+    return;
+  }
+
+  // PH_PAUSED
+  uint32_t waited = now - mv.pauseStart;
+  mv.clearCount = isClose(cm) ? 0 : mv.clearCount + 1;
+  if (mv.clearCount >= CLEAR_CONFIRM) {                       // the way is clear again
+    buzzerOff();
+    mv.buzzing = false;
+    Serial.println(F("Way clear -> continuing"));
+    sendEvent("RESUMED", 0, false);
+    beginDriving(millis());
+    return;
+  }
+  if (waited >= BLOCKED_GIVE_UP_MS) {                         // give up
+    Serial.println(F("Still blocked -> move cancelled"));
+    finishMove("OBSTACLE");
+    return;
+  }
+  if (waited >= WAIT_BEFORE_BUZZ_MS) {
+    if (!mv.buzzing) { mv.buzzing = true; beepOn = false; beepToggleMs = 0; sendEvent("BUZZER", 0, false); }
+    buzzerUpdate(now);
+  }
+}
+
+void updateApproach(uint32_t now) {
+  if (motorTime(now) >= mv.duration) { finishMove("TIMEOUT"); return; }
+  if (now - lastPingMs < US_FAST_PERIOD_MS) return;
+  approachStep(pingFiltered());
+}
+
 // --------------------------------------------------------------------------- main
 void setup() {
   Serial.begin(USB_BAUD);
@@ -372,6 +697,9 @@ void setup() {
   pinMode(US_TRIG_PIN, OUTPUT);
   pinMode(US_ECHO_PIN, INPUT);
   digitalWrite(US_TRIG_PIN, LOW);
+  pinMode(BUZZER_PIN, OUTPUT);
+  buzzerOff();
+  mv.active = false;
 
   Wire.begin();
   Wire.setClock(400000);
@@ -387,27 +715,13 @@ void loop() {
   readPort(Serial, usbLine, usbLen, usbOverflow, SRC_USB);
 
   uint32_t now = millis();
-
   if (mv.active) {
-    // 1) watchdog: stop exactly when the requested time is over
-    if (now - mv.startMs >= mv.duration) {
-      finishMove("OK");
-    }
-    // 2) safety: obstacle in front while driving forward
-    else if (mv.action == ACT_FWD && now - lastPingMs >= US_PERIOD_MS) {
-      lastPingMs = now;
-      lastDistanceCm = readDistanceCm();
-      lastDistanceMs = millis();
-      closeCount = isClose(lastDistanceCm) ? closeCount + 1 : 0;
-      if (closeCount >= OBSTACLE_CONFIRM) {
-        Serial.print(F("OBSTACLE at ")); Serial.print(lastDistanceCm); Serial.println(F(" cm"));
-        finishMove("OBSTACLE");
-      }
-    }
-  } else if (now - lastPingMs >= US_IDLE_PERIOD_MS) {
-    lastPingMs = now;                               // keep a fresh reading while idle
-    lastDistanceCm = readDistanceCm();
-    lastDistanceMs = millis();
+    updateRamp(now);
+    if (mv.action == ACT_APPROACH) updateApproach(now);
+    else                           updateTimedMove(now);
+  }
+  if (!mv.active || (mv.action != ACT_FWD && mv.action != ACT_APPROACH)) {
+    if (now - lastPingMs >= US_IDLE_PERIOD_MS) pingFiltered();   // keep DIST fresh
   }
 
   if (braking && (int32_t)(millis() - brakeUntil) >= 0) coastAll();

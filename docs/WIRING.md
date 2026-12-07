@@ -6,9 +6,10 @@
 |---|---|---|
 | ESP32 **GPIO17** (TX2) | Arduino **A2** (SoftwareSerial RX) | direct wire, 3.3 V is read as HIGH by the Uno |
 | Arduino **A3** (SoftwareSerial TX) | **1 kΩ** → node → **2 kΩ** → GND; node → ESP32 **GPIO16** (RX2) | divider: 5 V → 3.3 V, protects the ESP32 |
-| HC-SR04 **TRIG** | Arduino **A0** | |
-| HC-SR04 **ECHO** | Arduino **A1** | |
+| HC-SR04 **TRIG** | Arduino **D2** | |
+| HC-SR04 **ECHO** | Arduino **D3** | |
 | HC-SR04 **VCC / GND** | shield **5V / GND** | |
+| Buzzer (passive) **+** | Arduino **D8** | driven with `tone()`; **−** to GND |
 | ESP32 **GND** | Arduino **GND** | **common ground is mandatory** |
 | ESP32 USB | power bank | separate supply: motor current spikes would reset the ESP32 |
 | Motor battery | shield DC jack / VIN | |
@@ -26,8 +27,9 @@ PCA9685 channels: M1 = PWM8/9, M2 = PWM10/11, M3 = PWM14/15, M4 = PWM12/13.
  GPIO16 (RX2) ◄──┬──[1kΩ]────── A3 (TX)
                  └──[2kΩ]──┐
  GND ──────────────────────┴── GND
-                               A0 ──► HC-SR04 TRIG
-                               A1 ◄── HC-SR04 ECHO
+                               D2 ──► HC-SR04 TRIG
+                               D3 ◄── HC-SR04 ECHO
+                               D8 ──► buzzer
 ```
 
 ## Flash the Arduino Uno (`arduino_uno/arduino_uno.ino`)
@@ -42,7 +44,8 @@ PCA9685 channels: M1 = PWM8/9, M2 = PWM10/11, M3 = PWM14/15, M4 = PWM12/13.
    strafe the wrong way while FWD is correct, the Mecanum wheels are mounted mirrored: swap the
    front-left with the front-right wheel and the rear-left with the rear-right wheel (just the
    wheels, not the motors).
-5. `DIST` prints the ultrasonic distance; put your hand at 10 cm and check it.
+5. `DIST` prints the ultrasonic distance; put your hand at 10 cm and check it. `BEEP` tests the buzzer.
+6. `APPROACH,120,6000,15` in front of a box: the robot stops 15 cm from it.
 
 ## Flash the ESP32 (`esp32_bridge/esp32_bridge.ino`)
 
@@ -61,15 +64,57 @@ PCA9685 channels: M1 = PWM8/9, M2 = PWM10/11, M3 = PWM14/15, M4 = PWM12/13.
 In `tour_guide_app/.env`: `SIMULATE_ROBOT=0`, restart `python app.py`, then calibrate
 (`tour_guide_app/README.md` → Calibration).
 
+## Ultrasonic features (Arduino + ESP32)
+
+**Collision avoidance (FWD moves only — the sensor looks forward).** Something closer than
+20 cm → the robot stops and waits. After 5 s it starts beeping (200 ms on / 300 ms off). As
+soon as the way is clear (~0.2 s of clear readings) the beeping stops and the robot drives the
+*remaining* time of the move. If it is still blocked after 30 s the move is cancelled and
+`/move` answers `"status":"OBSTACLE"`. `elapsed_ms` is always the time the motors really ran,
+so the laptop's position stays right. STOP works while waiting. All timings are `#define`s at
+the top of `arduino_uno.ino` (`WAIT_BEFORE_BUZZ_MS`, `BLOCKED_GIVE_UP_MS`, `OBSTACLE_CM`, ...).
+
+While the robot waits, the ESP32 sends the HTTP headers of the `/move` reply early and then one
+space per second, so the laptop's HTTP timeout never fires; the JSON arrives at the end
+(JSON parsers ignore the leading spaces). The current `tour_guide_app` works with this unchanged.
+
+**New ESP32 endpoints (for the laptop app):**
+
+`POST /approach` — precise stop in front of an exhibit stand. The robot must already face the
+stand; it drives forward (or backward if too close) until the stand is exactly `target_cm` away.
+```json
+request  {"target_cm": 15, "speed": 120, "max_ms": 8000}        (all optional, these are the defaults)
+response {"status": "OK", "executed": "APPROACH", "obstacle_detected": false,
+          "elapsed_ms": 2150, "distance_cm": 15, "target_cm": 15}
+```
+`status`: `OK` (reached, `distance_cm` = final reading), `TIMEOUT` (`max_ms` used up first;
+`distance_cm` −1 = nothing seen), `ERR`. HTTP 409 = busy, 400 = invalid values.
+
+`GET /distance` → `{"status": "OK", "distance_cm": 42}` (−1 = nothing within ~2 m).
+
+`GET /status` now also has `blocked`, `buzzer`, `last_distance_cm`, `last_distance_age_ms`.
+
+**Using it for position correction (laptop side, to do in `tour_guide_app`):** after
+`/approach` succeeds in front of an exhibit whose stand surface is at known map coordinates,
+the robot's front sensor is exactly `distance_cm` from that surface along its heading, so the
+robot position can be *set* (not estimated) — e.g. facing +Y: `y_sensor = y_stand − distance_cm`
+(subtract the sensor-to-robot-centre offset). Note for the map: while the robot waits for an
+obstacle, the laptop's interpolated marker keeps moving until the reply arrives, then snaps to
+the correct position; `GET /status` → `blocked` can be used to freeze it and show a message.
+
 ## Protocol summary
 
 * Laptop → ESP32: `POST /move {"action","speed","duration_ms"}` → waits for the move,
   replies `{"status":"OK|OBSTACLE|ERR","executed","obstacle_detected","elapsed_ms"}`.
   `POST /stop` is answered at once and interrupts a running move. HTTP 409 = busy,
   400 = invalid, 502 = Arduino reset during the move, 504 = Arduino did not answer.
-* ESP32 → Arduino: `CMD:FWD,160,1500\n`; Arduino → ESP32: `ACK:OK,1500\n`,
-  `ACK:OBSTACLE,820\n`, `ACK:ERR\n`, and `BOOT\n` after a reset.
+* ESP32 → Arduino: `CMD:FWD,160,1500\n`, `CMD:APPROACH,120,8000,15\n`, `CMD:DIST,0,0\n`;
+  Arduino → ESP32: `ACK:OK,1500\n`, `ACK:OBSTACLE,1050\n` (gave up after 30 s),
+  `ACK:OK,2150,15\n` / `ACK:TIMEOUT,1500,-1\n` (APPROACH), `ACK:ERR\n`, `DIST:42\n`,
+  `EVT:PAUSED,12\n` / `EVT:BUZZER\n` / `EVT:RESUMED\n` (waiting for an obstacle),
+  and `BOOT\n` after a reset.
   STOP during a move produces exactly one `ACK:OK,<elapsed>` that closes the move.
-* Safety: every move ends by itself after `duration_ms`; FWD will not start, and stops within
-  ~0.1 s, when something is closer than 20 cm; the ESP32 stops the robot if the laptop
-  disconnects in the middle of a move or the Arduino does not answer.
+* Safety: every move ends by itself after `duration_ms` of motor time; FWD pauses within
+  ~0.1 s when something is closer than 20 cm (see above); the ESP32 stops the robot if the
+  laptop disconnects in the middle of a move or the Arduino does not answer.
+* Flash **both** boards: an old ESP32 firmware would give up after ~2 s of obstacle waiting.

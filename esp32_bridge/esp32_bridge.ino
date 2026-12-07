@@ -8,6 +8,18 @@
  *                 200 {"status":"OK"|"OBSTACLE"|"ERR","executed":"FWD","obstacle_detected":false,"elapsed_ms":1500}
  *    POST /stop   -> 200 {"status":"OK","executed":"STOP","obstacle_detected":false}   (always, immediately)
  *    GET  /status -> 200 {...diagnostics...}
+ *  Ultrasonic extensions:
+ *    POST /approach {"target_cm":15,"speed":120,"max_ms":8000}   (all optional, these are the defaults)
+ *                 drive forward/back until the object ahead is exactly target_cm away, then
+ *                 200 {"status":"OK"|"TIMEOUT"|"ERR","executed":"APPROACH","obstacle_detected":false,
+ *                      "elapsed_ms":2300,"distance_cm":15,"target_cm":15}
+ *                 TIMEOUT = max_ms used up first (distance_cm -1 = nothing seen ahead)
+ *    GET  /distance -> 200 {"status":"OK","distance_cm":42}       (-1 = nothing within ~2 m)
+ *
+ *  Collision avoidance: if a FWD move has to wait for an obstacle (up to 30 s, the Arduino
+ *  beeps after 5 s), this bridge sends the HTTP headers early and then one space per second
+ *  until the final JSON, so the laptop's HTTP read timeout never fires while the robot waits.
+ *  JSON parsers ignore the leading spaces; the body ends when the connection closes.
  *  UART to the Arduino Uno (Contract 3): "CMD:<ACTION>,<SPEED>,<DURATION_MS>\n", replies "ACK:...\n"
  *
  *  Why not the built-in WebServer library: its request handler blocks until it returns,
@@ -46,13 +58,19 @@
 #define MAX_CLIENTS       4
 #define REQ_BUF_SIZE      1024
 #define REQ_TIMEOUT_MS    3000          // a request must arrive completely within this time
+#define BLOCKED_GIVE_UP_MS 30000        // must match the Arduino: max wait for an obstacle
+#define KEEPALIVE_MS      1000          // space sent to the laptop while the robot waits
+#define DIST_TIMEOUT_MS   600           // GET /distance: max wait for the Arduino's reply
+#define APPROACH_DEFAULT_TARGET_CM 15
+#define APPROACH_DEFAULT_SPEED     120
+#define APPROACH_DEFAULT_MAX_MS    8000
 #define SERIAL_LINE_MAX          48
 // ===========================================================================================
 
 HardwareSerial ArduinoSerial(2);
 WiFiServer server(HTTP_PORT);
 
-enum SlotState : uint8_t { SLOT_FREE, SLOT_READING, SLOT_WAIT_ACK };
+enum SlotState : uint8_t { SLOT_FREE, SLOT_READING, SLOT_WAIT_ACK, SLOT_WAIT_DIST };
 
 struct Slot {
   WiFiClient client;
@@ -60,8 +78,12 @@ struct Slot {
   char       buf[REQ_BUF_SIZE + 1];
   size_t     len = 0;
   uint32_t   since = 0;
-  char       action[8] = "";
+  char       action[10] = "";
   uint32_t   deadline = 0;
+  uint32_t   duration = 0;              // requested move time (for deadline extensions)
+  int        target = -1;               // APPROACH target_cm
+  bool       streaming = false;         // headers already sent (robot waiting for an obstacle)
+  uint32_t   lastKeepalive = 0;
 };
 
 Slot slots[MAX_CLIENTS];
@@ -74,6 +96,9 @@ char usbLine[SERIAL_LINE_MAX + 1]; size_t usbLen = 0;
 uint32_t lastArduinoMs = 0;
 char     lastAck[SERIAL_LINE_MAX + 1] = "";
 uint32_t moveCount = 0, obstacleCount = 0, errorCount = 0, arduinoResets = 0;
+bool     robotBlocked = false, robotBuzzing = false;
+int      lastDistanceCm = -1;
+uint32_t lastDistanceMs = 0;
 bool     wifiWasConnected = false;
 uint32_t lastWifiAttempt = 0;
 
@@ -93,7 +118,29 @@ const char *reasonPhrase(int code) {
   }
 }
 
+void closeSlot(Slot &s) {
+  s.client.stop();
+  s.state = SLOT_FREE;
+  s.len = 0;
+  s.streaming = false;
+}
+
+// Headers now, body later (used while the robot waits for an obstacle to go away)
+void startStreaming(Slot &s) {
+  if (s.streaming) return;
+  const char *head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                     "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+  s.client.write((const uint8_t *)head, strlen(head));
+  s.streaming = true;
+  s.lastKeepalive = millis();
+}
+
 void sendJson(Slot &s, int code, const char *json) {
+  if (s.streaming) {                                 // status line already sent: body only
+    if (s.client.connected()) { s.client.write((const uint8_t *)json, strlen(json)); s.client.flush(); }
+    closeSlot(s);
+    return;
+  }
   if (s.client.connected()) {
     char head[160];
     int n = snprintf(head, sizeof(head),
@@ -104,20 +151,24 @@ void sendJson(Slot &s, int code, const char *json) {
     s.client.write((const uint8_t *)json, strlen(json));
     s.client.flush();
   }
-  s.client.stop();
-  s.state = SLOT_FREE;
-  s.len = 0;
+  closeSlot(s);
+}
+
+void sendMoveResultCm(Slot &s, int code, const char *status, const char *executed, bool obstacle,
+                      long elapsed, const char *detail, bool withCm, long cm) {
+  char json[240];
+  int n = snprintf(json, sizeof(json), "{\"status\":\"%s\",\"executed\":\"%s\",\"obstacle_detected\":%s",
+                   status, executed, obstacle ? "true" : "false");
+  if (elapsed >= 0) n += snprintf(json + n, sizeof(json) - n, ",\"elapsed_ms\":%ld", elapsed);
+  if (withCm)       n += snprintf(json + n, sizeof(json) - n, ",\"distance_cm\":%ld,\"target_cm\":%d", cm, s.target);
+  if (detail)       n += snprintf(json + n, sizeof(json) - n, ",\"detail\":\"%s\"", detail);
+  snprintf(json + n, sizeof(json) - n, "}");
+  sendJson(s, code, json);
 }
 
 void sendMoveResult(Slot &s, int code, const char *status, const char *executed, bool obstacle,
                     long elapsed, const char *detail) {
-  char json[200];
-  int n = snprintf(json, sizeof(json), "{\"status\":\"%s\",\"executed\":\"%s\",\"obstacle_detected\":%s",
-                   status, executed, obstacle ? "true" : "false");
-  if (elapsed >= 0) n += snprintf(json + n, sizeof(json) - n, ",\"elapsed_ms\":%ld", elapsed);
-  if (detail)       n += snprintf(json + n, sizeof(json) - n, ",\"detail\":\"%s\"", detail);
-  snprintf(json + n, sizeof(json) - n, "}");
-  sendJson(s, code, json);
+  sendMoveResultCm(s, code, status, executed, obstacle, elapsed, detail, false, -1);
 }
 
 // ---------------------------------------------------------------------- tiny JSON reader
@@ -164,12 +215,50 @@ void sendToArduino(const char *action, long speed, long duration) {
   char cmd[SERIAL_LINE_MAX];
   snprintf(cmd, sizeof(cmd), "CMD:%s,%ld,%ld\n", action, speed, duration);
   ArduinoSerial.print(cmd);
+  if (strcmp(action, "DIST") != 0) { Serial.print("-> Arduino "); Serial.print(cmd); }
+}
+
+void sendApproachToArduino(long speed, long maxMs, long target) {
+  char cmd[SERIAL_LINE_MAX];
+  snprintf(cmd, sizeof(cmd), "CMD:APPROACH,%ld,%ld,%ld\n", speed, maxMs, target);
+  ArduinoSerial.print(cmd);
   Serial.print("-> Arduino "); Serial.print(cmd);
+}
+
+void answerDistance(int cm) {
+  char json[64];
+  snprintf(json, sizeof(json), "{\"status\":\"OK\",\"distance_cm\":%d}", cm);
+  for (int i = 0; i < MAX_CLIENTS; i++) {
+    if (slots[i].state == SLOT_WAIT_DIST) sendJson(slots[i], 200, json);
+  }
+}
+
+void handleEvent(char *evt) {
+  uint32_t now = millis();
+  bool paused = strncmp(evt, "PAUSED", 6) == 0;
+  if (paused)                              { robotBlocked = true; robotBuzzing = false; }
+  else if (strcmp(evt, "BUZZER") == 0)     { robotBuzzing = true; }
+  else if (strcmp(evt, "RESUMED") == 0)    { robotBlocked = false; robotBuzzing = false; }
+  if (pendingSlot < 0) return;
+  Slot &s = slots[pendingSlot];
+  if (paused) {
+    startStreaming(s);                                      // keep the laptop waiting
+    s.deadline = now + s.duration + BLOCKED_GIVE_UP_MS + ACK_MARGIN_MS;
+  } else if (strcmp(evt, "RESUMED") == 0) {
+    s.deadline = now + s.duration + ACK_MARGIN_MS;          // remaining motor time <= duration
+  }                                                         // BUZZER: keep the long deadline
 }
 
 void handleArduinoLine(char *line) {
   lastArduinoMs = millis();
+  if (strncmp(line, "DIST:", 5) == 0) {                     // reply to CMD:DIST
+    lastDistanceCm = (int)strtol(line + 5, NULL, 10);
+    lastDistanceMs = millis();
+    answerDistance(lastDistanceCm);
+    return;
+  }
   Serial.print("<- Arduino "); Serial.println(line);
+  if (strncmp(line, "EVT:", 4) == 0) { handleEvent(line + 4); return; }
 
   if (strcmp(line, "BOOT") == 0) {                   // Arduino was reset (e.g. brownout)
     arduinoResets++;
@@ -184,15 +273,34 @@ void handleArduinoLine(char *line) {
   if (strncmp(line, "ACK:", 4) != 0) return;         // debug output from the Arduino
   strncpy(lastAck, line, SERIAL_LINE_MAX);
 
-  // ACK:<STATUS>[,<elapsed_ms>]
+  // ACK:<STATUS>[,<elapsed_ms>[,<distance_cm>]]
   char *status = line + 4;
-  long elapsed = -1;
+  long elapsed = -1, cm = -1;
+  bool hasCm = false;
   char *comma = strchr(status, ',');
-  if (comma) { *comma = '\0'; elapsed = strtol(comma + 1, NULL, 10); }
+  if (comma) {
+    *comma = '\0';
+    char *end;
+    elapsed = strtol(comma + 1, &end, 10);
+    if (*end == ',') { cm = strtol(end + 1, NULL, 10); hasCm = true; }
+  }
+  robotBlocked = false;
+  robotBuzzing = false;
+  if (hasCm) { lastDistanceCm = (int)cm; lastDistanceMs = millis(); }
 
   if (pendingSlot < 0) return;                       // e.g. reply to a STOP while idle
   Slot &s = slots[pendingSlot];
   pendingSlot = -1;
+
+  if (strcmp(s.action, "APPROACH") == 0) {           // OK / TIMEOUT / ERR (+ distance)
+    if (strcmp(status, "OK") == 0 || strcmp(status, "TIMEOUT") == 0) {
+      sendMoveResultCm(s, 200, status, "APPROACH", false, elapsed, NULL, true, cm);
+    } else {
+      errorCount++;
+      sendMoveResultCm(s, 200, "ERR", "APPROACH", false, -1, "arduino_rejected", true, -1);
+    }
+    return;
+  }
 
   if (strcmp(status, "OK") == 0) {
     sendMoveResult(s, 200, "OK", s.action, false, elapsed, NULL);
@@ -266,10 +374,45 @@ void routeMove(int idx, const char *body) {
 
   strncpy(s.action, action, sizeof(s.action));
   s.state = SLOT_WAIT_ACK;
+  s.duration = (uint32_t)duration;
+  s.target = -1;
   s.deadline = millis() + (uint32_t)duration + ACK_MARGIN_MS;
   pendingSlot = idx;
   moveCount++;
   sendToArduino(action, speed, duration);
+}
+
+void routeApproach(int idx, const char *body) {
+  Slot &s = slots[idx];
+  long target = APPROACH_DEFAULT_TARGET_CM, speed = APPROACH_DEFAULT_SPEED, maxMs = APPROACH_DEFAULT_MAX_MS;
+  if ((jsonValue(body, "target_cm") && !jsonLong(body, "target_cm", target)) ||
+      (jsonValue(body, "speed") && !jsonLong(body, "speed", speed)) ||
+      (jsonValue(body, "max_ms") && !jsonLong(body, "max_ms", maxMs))) {
+    sendMoveResult(s, 400, "ERR", "APPROACH", false, -1, "invalid_number"); return;
+  }
+  if (target < 5 || target > 200 || speed < 0 || speed > 255 || maxMs < MIN_DURATION_MS || maxMs > MAX_DURATION_MS) {
+    sendMoveResult(s, 400, "ERR", "APPROACH", false, -1, "out_of_range"); return;
+  }
+  if (pendingSlot >= 0) {
+    sendMoveResult(s, 409, "ERR", "APPROACH", false, -1, "busy"); return;
+  }
+  strncpy(s.action, "APPROACH", sizeof(s.action));
+  s.state = SLOT_WAIT_ACK;
+  s.duration = (uint32_t)maxMs;
+  s.target = (int)target;
+  s.deadline = millis() + (uint32_t)maxMs + ACK_MARGIN_MS;
+  pendingSlot = idx;
+  moveCount++;
+  sendApproachToArduino(speed, maxMs, target);
+}
+
+void routeDistance(int idx) {
+  Slot &s = slots[idx];
+  bool alreadyAsked = false;
+  for (int i = 0; i < MAX_CLIENTS; i++) if (slots[i].state == SLOT_WAIT_DIST) alreadyAsked = true;
+  s.state = SLOT_WAIT_DIST;
+  s.deadline = millis() + DIST_TIMEOUT_MS;
+  if (!alreadyAsked) sendToArduino("DIST", 0, 0);    // one question answers every waiting client
 }
 
 void routeStop(int idx) {
@@ -278,14 +421,16 @@ void routeStop(int idx) {
 }
 
 void routeStatus(int idx) {
-  char json[480];
+  char json[600];
   uint32_t now = millis();
   snprintf(json, sizeof(json),
            "{\"status\":\"OK\",\"hostname\":\"%s.local\",\"ip\":\"%s\",\"rssi\":%d,\"uptime_ms\":%lu,"
-           "\"busy\":%s,\"arduino_last_seen_ms\":%ld,\"last_ack\":\"%s\",\"moves\":%lu,"
+           "\"busy\":%s,\"blocked\":%s,\"buzzer\":%s,\"last_distance_cm\":%d,\"last_distance_age_ms\":%ld,"
+           "\"arduino_last_seen_ms\":%ld,\"last_ack\":\"%s\",\"moves\":%lu,"
            "\"obstacles\":%lu,\"errors\":%lu,\"arduino_resets\":%lu}",
            HOSTNAME, WiFi.localIP().toString().c_str(), WiFi.RSSI(), (unsigned long)now,
-           pendingSlot >= 0 ? "true" : "false",
+           pendingSlot >= 0 ? "true" : "false", robotBlocked ? "true" : "false", robotBuzzing ? "true" : "false",
+           lastDistanceCm, lastDistanceMs ? (long)(now - lastDistanceMs) : -1L,
            lastArduinoMs ? (long)(now - lastArduinoMs) : -1L, lastAck,
            (unsigned long)moveCount, (unsigned long)obstacleCount, (unsigned long)errorCount,
            (unsigned long)arduinoResets);
@@ -307,7 +452,9 @@ void handleRequest(int idx, char *headerEnd) {
   if (strcmp(path, "/move") == 0)        { if (post) routeMove(idx, body); else sendJson(s, 405, "{\"status\":\"ERR\",\"detail\":\"use_POST\"}"); }
   else if (strcmp(path, "/stop") == 0)   { if (post || get) routeStop(idx); else sendJson(s, 405, "{\"status\":\"ERR\"}"); }
   else if (strcmp(path, "/status") == 0) { routeStatus(idx); }
-  else if (strcmp(path, "/") == 0)       { sendJson(s, 200, "{\"status\":\"OK\",\"endpoints\":[\"POST /move\",\"POST /stop\",\"GET /status\"]}"); }
+  else if (strcmp(path, "/approach") == 0) { if (post) routeApproach(idx, body); else sendJson(s, 405, "{\"status\":\"ERR\",\"detail\":\"use_POST\"}"); }
+  else if (strcmp(path, "/distance") == 0) { if (get) routeDistance(idx); else sendJson(s, 405, "{\"status\":\"ERR\",\"detail\":\"use_GET\"}"); }
+  else if (strcmp(path, "/") == 0)       { sendJson(s, 200, "{\"status\":\"OK\",\"endpoints\":[\"POST /move\",\"POST /stop\",\"GET /status\",\"POST /approach\",\"GET /distance\"]}"); }
   else                                   { sendJson(s, 404, "{\"status\":\"ERR\",\"detail\":\"not_found\"}"); }
 }
 
@@ -339,10 +486,15 @@ void serviceSlot(int idx) {
     } else if (s.len >= REQ_BUF_SIZE) {
       sendJson(s, 413, "{\"status\":\"ERR\",\"detail\":\"too_large\"}"); return;
     }
-    if (millis() - s.since > REQ_TIMEOUT_MS || !s.client.connected()) {
-      s.client.stop(); s.state = SLOT_FREE; s.len = 0;
-    }
+    if (millis() - s.since > REQ_TIMEOUT_MS || !s.client.connected()) closeSlot(s);
+  } else if (s.state == SLOT_WAIT_DIST) {
+    if ((int32_t)(millis() - s.deadline) >= 0) sendJson(s, 504, "{\"status\":\"ERR\",\"detail\":\"arduino_timeout\"}");
+    else if (!s.client.connected()) closeSlot(s);
   } else if (s.state == SLOT_WAIT_ACK) {
+    if (s.streaming && s.client.connected() && millis() - s.lastKeepalive >= KEEPALIVE_MS) {
+      s.client.write((const uint8_t *)" ", 1);       // keeps the laptop's read timeout from firing
+      s.lastKeepalive = millis();
+    }
     if ((int32_t)(millis() - s.deadline) >= 0) {     // Arduino never answered
       Serial.println("!! No ACK from Arduino -> STOP");
       sendToArduino("STOP", 0, 0);
@@ -353,7 +505,7 @@ void serviceSlot(int idx) {
       Serial.println("!! Laptop disconnected during a move -> STOP");
       sendToArduino("STOP", 0, 0);
       pendingSlot = -1;
-      s.client.stop(); s.state = SLOT_FREE; s.len = 0;
+      closeSlot(s);
     }
   }
 }
@@ -372,6 +524,7 @@ void acceptClients() {
       slots[i].state = SLOT_READING;
       slots[i].len = 0;
       slots[i].since = millis();
+      slots[i].streaming = false;
       return;
     }
   }

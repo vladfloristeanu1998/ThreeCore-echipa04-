@@ -38,6 +38,23 @@
       pose_reset: "Poziția a fost resetată la start.", stop_sent: "Comanda STOP a fost trimisă.",
       tell_me: "Povestește-mi despre ", go_to_chip: "Du-mă la ", what_chip: "Ce exponate ai?",
       turn_chip: "Rotește-te la stânga", obstacle_armed: "Următoarea deplasare înainte va întâlni un obstacol.",
+      guided_tour: "Tur ghidat complet",
+      start_tour: "▶ Pornește turul complet",
+      return_start: "⌂ Înapoi la START",
+      returning_start: "Ne întoarcem la punctul de START…",
+      returned_start: "Am ajuns înapoi la START.",
+      tour_active_label: "Tur ghidat activ",
+      tour_paused_label: "Tur în pauză",
+      tour_returning_label: "Întoarcere la START",
+      tour_step_of: "Exponat {cur} din {tot}",
+      next_exhibit: "Următorul exponat →",
+      finish_tour: "✓ Finalizează și întoarce-te la START",
+      resume_tour: "Continuă turul →",
+      end_tour: "Încheie",
+      tour_started: "Începem turul ghidat complet! Mergem spre primul exponat: ",
+      tour_via_start: "Ne întoarcem întâi la START, apoi pornim spre primul exponat: ",
+      tour_completed: "🎉 Turul ghidat complet s-a încheiat și robotul a revenit la START! Poți pune orice întrebare suplimentară.",
+      tour_ended: "Turul ghidat a fost încheiat.",
       actions: { FWD: "înainte", BACK: "înapoi", LEFT: "lateral stânga", RIGHT: "lateral dreapta", ROT_L: "rotire stânga", ROT_R: "rotire dreapta" },
       profiles: { standard: "Standard", visually_impaired: "Nevăzători", kids: "Copii" },
     },
@@ -67,6 +84,23 @@
       pose_reset: "Position reset to the start point.", stop_sent: "STOP command sent.",
       tell_me: "Tell me about ", go_to_chip: "Take me to ", what_chip: "What exhibits do you have?",
       turn_chip: "Turn left", obstacle_armed: "The next forward move will hit an obstacle.",
+      guided_tour: "Full guided tour",
+      start_tour: "▶ Start full tour",
+      return_start: "⌂ Back to START",
+      returning_start: "Returning to START point…",
+      returned_start: "Back at START.",
+      tour_active_label: "Guided tour active",
+      tour_paused_label: "Tour paused",
+      tour_returning_label: "Returning to START",
+      tour_step_of: "Exhibit {cur} of {tot}",
+      next_exhibit: "Next exhibit →",
+      finish_tour: "✓ Finish & return to START",
+      resume_tour: "Resume tour →",
+      end_tour: "End",
+      tour_started: "Starting the full guided tour! Heading to the first exhibit: ",
+      tour_via_start: "Returning to START first, then heading to the first exhibit: ",
+      tour_completed: "🎉 Full guided tour completed and the robot is back at START! Feel free to ask any additional questions.",
+      tour_ended: "Guided tour ended.",
       actions: { FWD: "forward", BACK: "backward", LEFT: "strafe left", RIGHT: "strafe right", ROT_L: "rotate left", ROT_R: "rotate right" },
       profiles: { standard: "Standard", visually_impaired: "Low vision", kids: "Kids" },
     },
@@ -89,8 +123,12 @@
     robot: null,
     pose: { x_cm: 0, y_cm: 0, heading_deg: 0 },
     trail: [],
-    myPlan: null,          // {kind, target, until} for plans started from THIS phone
-    transientBadge: null,  // {cls, label, until}
+    myPlan: null,            // {id, kind, target, until} for plans started from THIS phone
+    finishedPlanIds: new Set(),
+    lastAlert: { text: "", at: 0 },
+    transientBadge: null,    // {cls, label, until}
+    tour: { active: false, index: 0, phase: "idle" }, // phase: idle | moving | presenting | returning | paused
+    returningHome: false,
     urls: null,
     sending: false,
     openExhibitId: null,
@@ -98,6 +136,7 @@
   if (!["ro", "en"].includes(state.lang)) state.lang = "ro";
   if (!["standard", "visually_impaired", "kids"].includes(state.profile)) state.profile = "standard";
 
+  const curPose = () => (state.robot && state.robot.pose) ? state.robot.pose : state.pose;
   const t = (key) => (T[state.lang] && T[state.lang][key]) ?? T.ro[key] ?? key;
   const $ = (sel) => document.querySelector(sel);
   const el = (tag, props = {}, ...children) => {
@@ -139,6 +178,7 @@
     document.querySelectorAll("[data-i18n-title]").forEach((n) => { n.title = t(n.dataset.i18nTitle); });
     if (state.config) $("#museum-name").textContent = state.config.museum;
     renderChips();
+    renderTourBar();
     renderExhibitList();
     renderStatus();
     updateConn();
@@ -243,8 +283,10 @@
       if (data.session_id) { state.sessionId = data.session_id; store.set("sessionId", data.session_id); }
       addBot(data.reply_text, { source: data.source });
       speak(data.reply_text);
-      if (data.action_status === "accepted" && data.plan) markMyPlan(data.plan);
-      // The SSE stream is the source of truth; an HTTP reply can be older than the last event.
+      if (data.action_status === "accepted" && data.plan) {
+        markMyPlan(data.plan);
+        startPlanAnimation(data.plan);
+      }
       if (data.robot_state && !connected) applyState(data.robot_state);
     } catch (err) {
       done();
@@ -256,9 +298,36 @@
   }
 
   function markMyPlan(plan) {
-    state.myPlan = { kind: plan.kind, target: plan.target_exhibit_id, until: Date.now() + (plan.estimated_ms || 0) + 20000 };
+    if (!plan) return;
+    if (plan.id && state.finishedPlanIds.has(plan.id)) return;
+    state.myPlan = {
+      id: plan.id || null,
+      kind: plan.kind,
+      target: plan.target_exhibit_id,
+      until: Date.now() + (plan.estimated_ms || 0) + 20000,
+    };
   }
-  const isMine = () => state.myPlan && state.myPlan.until > Date.now();
+  const isMine = () => Boolean(state.myPlan && state.myPlan.until > Date.now());
+
+  function recordFinishedPlan(ev) {
+    const pid = ev && (ev.plan_id || (ev.plan && ev.plan.id) || (state.myPlan && state.myPlan.id));
+    if (pid) {
+      state.finishedPlanIds.add(pid);
+      if (state.finishedPlanIds.size > 50) {
+        const oldest = state.finishedPlanIds.values().next().value;
+        state.finishedPlanIds.delete(oldest);
+      }
+    }
+  }
+
+  function isDuplicateAlert(text) {
+    const now = Date.now();
+    if (text && state.lastAlert.text === text && (now - state.lastAlert.at) < 3500) {
+      return true;
+    }
+    state.lastAlert = { text, at: now };
+    return false;
+  }
 
   // ------------------------------------------------------------------ speech out
   let voices = [];
@@ -304,7 +373,6 @@
   }
   function stopSpeaking() { if ("speechSynthesis" in window) speechSynthesis.cancel(); }
 
-  // Mobile browsers only allow speech after a user gesture: unlock on first touch.
   let audioUnlocked = false;
   document.addEventListener("pointerdown", () => {
     if (audioUnlocked || !("speechSynthesis" in window)) return;
@@ -376,14 +444,175 @@
     try { recognizer.start(); } catch (err) { toast(String(err), { warn: true }); }
   }
 
-  // ---------------------------------------------------------------------- map
+  // ---------------------------------------------------------------------- map & smooth 60fps motion
   const PAD = 16;
   const ROBOT_R = 7;
   const mapRefs = {};
 
+  const motion = {
+    raf: null,
+    waypoints: [],   // [{ from, to, startMs, durationMs }]
+    settling: false, // quick ease-out glide on final arrival
+  };
+
   function shortName(name) {
     const s = (name || "").replace(/\s*\(.*?\)\s*/g, " ").trim();
     return s.length > 34 ? s.slice(0, 32) + "…" : s;
+  }
+
+  function lerpAngle(a, b, k) {
+    let diff = ((b - a + 540) % 360) - 180;
+    return a + diff * k;
+  }
+
+  function stopMotionLoop() {
+    if (motion.raf) {
+      cancelAnimationFrame(motion.raf);
+      motion.raf = null;
+    }
+    motion.waypoints = [];
+    motion.settling = false;
+  }
+
+  function ensureMotionLoop() {
+    if (motion.raf) return;
+    const tick = (now) => {
+      if (!motion.waypoints.length) {
+        motion.raf = null;
+        motion.settling = false;
+        return;
+      }
+      const wp = motion.waypoints[0];
+      const elapsed = Math.max(0, now - wp.startMs);
+      const rawK = wp.durationMs > 0 ? Math.min(1, elapsed / wp.durationMs) : 1;
+      const k = motion.settling ? (1 - Math.pow(1 - rawK, 2)) : rawK;
+
+      const pose = {
+        x_cm: wp.from.x_cm + (wp.to.x_cm - wp.from.x_cm) * k,
+        y_cm: wp.from.y_cm + (wp.to.y_cm - wp.from.y_cm) * k,
+        heading_deg: lerpAngle(wp.from.heading_deg, wp.to.heading_deg, k),
+      };
+      drawRobot(pose, { addTrail: true });
+
+      if (rawK >= 1) {
+        motion.waypoints.shift();
+        if (motion.waypoints.length) {
+          motion.waypoints[0].startMs = now;
+        }
+      }
+      motion.raf = motion.waypoints.length ? requestAnimationFrame(tick) : null;
+      if (!motion.raf) motion.settling = false;
+    };
+    motion.raf = requestAnimationFrame(tick);
+  }
+
+  function buildManhattanWaypoints(fromPose, toPose, totalMs) {
+    const dy = Math.abs(toPose.y_cm - fromPose.y_cm);
+    const dx = Math.abs(toPose.x_cm - fromPose.x_cm);
+    const dist = dy + dx;
+    const now = performance.now();
+    if (dist < 0.5) {
+      return [{ from: { ...fromPose }, to: { ...toPose }, startMs: now, durationMs: Math.max(120, totalMs) }];
+    }
+    const midPose = { x_cm: fromPose.x_cm, y_cm: toPose.y_cm, heading_deg: toPose.heading_deg };
+    const wps = [];
+    if (dy >= 0.5) {
+      wps.push({
+        from: { ...fromPose },
+        to: midPose,
+        startMs: now,
+        durationMs: Math.max(140, totalMs * (dy / dist)),
+      });
+    }
+    if (dx >= 0.5) {
+      wps.push({
+        from: dy >= 0.5 ? midPose : { ...fromPose },
+        to: { ...toPose },
+        startMs: now,
+        durationMs: Math.max(140, totalMs * (dx / dist)),
+      });
+    }
+    return wps;
+  }
+
+  function computeManualTarget(fromPose, action, amount) {
+    const rad = (fromPose.heading_deg * Math.PI) / 180;
+    const sin = Math.sin(rad), cos = Math.cos(rad);
+    const p = { ...fromPose };
+    if (action === "FWD") { p.x_cm += amount * sin; p.y_cm += amount * cos; }
+    else if (action === "BACK") { p.x_cm -= amount * sin; p.y_cm -= amount * cos; }
+    else if (action === "RIGHT") { p.x_cm += amount * cos; p.y_cm -= amount * sin; }
+    else if (action === "LEFT") { p.x_cm -= amount * cos; p.y_cm += amount * sin; }
+    else if (action === "ROT_L") { p.heading_deg += amount; }
+    else if (action === "ROT_R") { p.heading_deg -= amount; }
+    if (state.config && state.config.map) {
+      p.x_cm = Math.max(0, Math.min(state.config.map.width_cm, p.x_cm));
+      p.y_cm = Math.max(0, Math.min(state.config.map.height_cm, p.y_cm));
+    }
+    return p;
+  }
+
+  function startPlanAnimation(plan) {
+    if (!plan) return;
+    if (plan.id && state.finishedPlanIds.has(plan.id)) return;
+    const basePose = curPose();
+    const totalMs = Math.max(250, plan.estimated_ms || 900);
+    if (plan.kind === "navigate" && plan.target_exhibit_id) {
+      const ex = state.exhibits.find((x) => x.id === plan.target_exhibit_id);
+      if (ex) {
+        motion.settling = false;
+        motion.waypoints = buildManhattanWaypoints(
+          basePose,
+          { x_cm: ex.x_cm, y_cm: ex.y_cm, heading_deg: basePose.heading_deg },
+          totalMs
+        );
+        ensureMotionLoop();
+      }
+    } else if (plan.kind === "manual" && plan.action) {
+      const toPose = computeManualTarget(basePose, plan.action, Number(plan.amount || 0));
+      motion.settling = false;
+      motion.waypoints = [{ from: { ...basePose }, to: toPose, startMs: performance.now(), durationMs: totalMs }];
+      ensureMotionLoop();
+    }
+  }
+
+  function syncProgressPose(estPose) {
+    if (!estPose) return;
+    if (motion.waypoints.length && !motion.settling) {
+      const wp = motion.waypoints[0];
+      const segLen = Math.hypot(wp.to.x_cm - wp.from.x_cm, wp.to.y_cm - wp.from.y_cm);
+      const remToWp = Math.hypot(wp.to.x_cm - estPose.x_cm, wp.to.y_cm - estPose.y_cm);
+      if (segLen > 1 && remToWp <= segLen + 5) {
+        const now = performance.now();
+        const elapsed = Math.max(50, now - wp.startMs);
+        const doneDist = Math.max(1, segLen - remToWp);
+        const speed = doneDist / elapsed;
+        wp.from = { ...estPose };
+        wp.startMs = now;
+        wp.durationMs = Math.max(100, Math.min(4000, remToWp / speed));
+        return;
+      }
+    }
+    drawRobot(estPose, { addTrail: true });
+  }
+
+  function settleToFinalPose(finalPose) {
+    if (!finalPose) return;
+    const dist = Math.hypot(finalPose.x_cm - state.pose.x_cm, finalPose.y_cm - state.pose.y_cm);
+    const angleDiff = Math.abs(((finalPose.heading_deg - state.pose.heading_deg + 540) % 360) - 180);
+    if (dist < 0.8 && angleDiff < 1.5) {
+      stopMotionLoop();
+      drawRobot(finalPose, { addTrail: true });
+      return;
+    }
+    motion.settling = true;
+    motion.waypoints = [{
+      from: { ...state.pose },
+      to: { ...finalPose },
+      startMs: performance.now(),
+      durationMs: Math.min(320, Math.max(140, dist * 5)),
+    }];
+    ensureMotionLoop();
   }
 
   function renderMap() {
@@ -420,7 +649,6 @@
       const cx = e.x_cm, cy = Y(e.y_cm);
       g.append(svg("circle", { class: "halo", cx, cy, r: 11 }), svg("circle", { class: "core", cx, cy, r: 5 }));
       const num = svg("text", { class: "num", x: cx, y: cy }); num.textContent = String(i + 1); g.append(num);
-      // Names are listed under the map (numbered); on a 1x1.5 m floor text labels would overlap.
       const title = svg("title"); title.textContent = `${i + 1}. ${e.name}`; g.append(title);
       g.addEventListener("click", () => openExhibit(e.id));
       g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openExhibit(e.id); } });
@@ -435,7 +663,7 @@
     );
     map.append(robot);
     mapRefs.robot = robot;
-    drawRobot(state.pose);
+    drawRobot(state.pose, { addTrail: false });
   }
 
   function drawRobot(pose, { addTrail = true } = {}) {
@@ -444,9 +672,9 @@
     mapRefs.robot.setAttribute("transform", `translate(${pose.x_cm} ${mapRefs.Y(pose.y_cm)}) rotate(${-pose.heading_deg})`);
     if (addTrail) {
       const last = state.trail[state.trail.length - 1];
-      if (!last || Math.hypot(last[0] - pose.x_cm, last[1] - pose.y_cm) > 0.8) {
+      if (!last || Math.hypot(last[0] - pose.x_cm, last[1] - pose.y_cm) > 0.6) {
         state.trail.push([pose.x_cm, pose.y_cm]);
-        if (state.trail.length > 400) state.trail.shift();
+        if (state.trail.length > 500) state.trail.shift();
         mapRefs.trail.setAttribute("points", state.trail.map(([x, y]) => `${x},${mapRefs.Y(y)}`).join(" "));
       }
     }
@@ -457,9 +685,15 @@
     mapRefs.exhibits.forEach((g, id) => g.classList.toggle("target", id === targetId));
     const e = state.exhibits.find((x) => x.id === targetId);
     if (!e) { mapRefs.route.setAttribute("points", ""); return; }
-    const p = state.pose, Y = mapRefs.Y;
-    // Same order as the backend planner: along Y first, then strafe along X.
+    const p = curPose(), Y = mapRefs.Y;
     mapRefs.route.setAttribute("points", `${p.x_cm},${Y(p.y_cm)} ${p.x_cm},${Y(e.y_cm)} ${e.x_cm},${Y(e.y_cm)}`);
+  }
+
+  function drawReturnRoute() {
+    if (!mapRefs.route || !state.config) return;
+    const sp = state.config.start_pose;
+    const p = curPose(), Y = mapRefs.Y;
+    mapRefs.route.setAttribute("points", `${p.x_cm},${Y(p.y_cm)} ${sp.x_cm},${Y(p.y_cm)} ${sp.x_cm},${Y(sp.y_cm)}`);
   }
 
   function renderExhibitList() {
@@ -469,6 +703,290 @@
       box.append(el("button", { type: "button", onclick: () => openExhibit(e.id) },
         el("span", { class: "n", "aria-hidden": "true" }, String(i + 1)), el("span", { class: "t" }, e.name)));
     });
+  }
+
+  // ------------------------------------------------------------ return to START
+  let returnCancelled = false;
+  let pendingManualDone = null;
+
+  function isAtStart(tol = 8) {
+    if (!state.config) return true;
+    const sp = state.config.start_pose;
+    const p = curPose();
+    return Math.hypot(p.x_cm - sp.x_cm, p.y_cm - sp.y_cm) <= tol;
+  }
+
+  function waitForSegmentFinish(timeoutMs = 15000) {
+    return new Promise((resolve) => {
+      let timer = null;
+      const done = (outcome) => {
+        if (timer) clearTimeout(timer);
+        pendingManualDone = null;
+        resolve(outcome);
+      };
+      pendingManualDone = done;
+      timer = setTimeout(() => done("timeout"), timeoutMs);
+    });
+  }
+
+  async function returnToStart({ announce = true } = {}) {
+    if (!state.config || state.returningHome) return isAtStart();
+    if (isAtStart(4)) return true;
+
+    state.returningHome = true;
+    returnCancelled = false;
+    renderTourBar();
+    drawReturnRoute();
+    if (announce) toast(t("returning_start"));
+
+    const sp = state.config.start_pose;
+    const goalX = Math.max(0, Math.min(state.config.map.width_cm, sp.x_cm));
+    const goalY = Math.max(0, Math.min(state.config.map.height_cm, sp.y_cm));
+
+    try {
+      let p = curPose();
+      const headingDiff = (((sp.heading_deg - p.heading_deg) + 540) % 360) - 180;
+      if (Math.abs(headingDiff) >= 5 && !returnCancelled) {
+        const rotAct = headingDiff > 0 ? "ROT_L" : "ROT_R";
+        const wait = waitForSegmentFinish();
+        const res = await robotCall("/api/robot/manual", { action: rotAct, amount: Math.round(Math.abs(headingDiff)) });
+        if (!res) { pendingManualDone && pendingManualDone("error"); return false; }
+        const out = await wait;
+        if (out !== "completed" || returnCancelled) return false;
+      }
+
+      let guard = 0;
+      while (!returnCancelled && guard++ < 12) {
+        p = curPose();
+        const dx = goalX - p.x_cm;
+        if (Math.abs(dx) < 2.5) break;
+        const step = Math.min(50, Math.max(3, Math.round(Math.abs(dx))));
+        const act = dx < 0 ? "LEFT" : "RIGHT";
+        const wait = waitForSegmentFinish();
+        const res = await robotCall("/api/robot/manual", { action: act, amount: step });
+        if (!res) { pendingManualDone && pendingManualDone("error"); return false; }
+        const out = await wait;
+        if (out !== "completed" || returnCancelled) return false;
+      }
+
+      guard = 0;
+      while (!returnCancelled && guard++ < 12) {
+        p = curPose();
+        const dy = goalY - p.y_cm;
+        if (Math.abs(dy) < 2.5) break;
+        const step = Math.min(50, Math.max(3, Math.round(Math.abs(dy))));
+        const act = dy < 0 ? "BACK" : "FWD";
+        const wait = waitForSegmentFinish();
+        const res = await robotCall("/api/robot/manual", { action: act, amount: step });
+        if (!res) { pendingManualDone && pendingManualDone("error"); return false; }
+        const out = await wait;
+        if (out !== "completed" || returnCancelled) return false;
+      }
+
+      drawRoute(null);
+      if (announce && !returnCancelled) {
+        toast(t("returned_start"));
+      }
+      return !returnCancelled;
+    } finally {
+      state.returningHome = false;
+      renderTourBar();
+      renderStatus();
+    }
+  }
+
+  // ------------------------------------------------------------ guided tour
+  function renderTourBar() {
+    const bar = $("#tour-bar");
+    if (!bar) return;
+    bar.replaceChildren();
+    const total = state.exhibits.length;
+    if (!total) return;
+
+    if (!state.tour.active) {
+      const row = el("div", { class: "tour-idle-row" },
+        el("button", {
+          type: "button",
+          class: "tour-start-btn",
+          disabled: state.returningHome ? "" : null,
+          onclick: startGuidedTour,
+        }, `${t("start_tour")} (1 → ${total})`)
+      );
+      if (!isAtStart(12) || state.returningHome) {
+        row.append(
+          el("button", {
+            type: "button",
+            class: "ghost tour-home-btn",
+            disabled: state.returningHome ? "" : null,
+            onclick: () => returnToStart({ announce: true }),
+          }, state.returningHome ? t("returning_start") : t("return_start"))
+        );
+      }
+      bar.append(row);
+      return;
+    }
+
+    const idx = Math.min(state.tour.index, total - 1);
+    const isLast = idx >= total - 1;
+    const isPaused = state.tour.phase === "paused";
+    const isPresenting = state.tour.phase === "presenting";
+    const isReturning = state.tour.phase === "returning";
+
+    const stepText = isReturning
+      ? t("returning_start")
+      : t("tour_step_of").replace("{cur}", String(idx + 1)).replace("{tot}", String(total)) + ` · ${shortName(state.exhibits[idx].name)}`;
+
+    const stepper = el("div", { class: "tour-stepper", role: "progressbar", "aria-valuemin": "1", "aria-valuemax": String(total), "aria-valuenow": String(idx + 1) });
+    state.exhibits.forEach((ex, i) => {
+      const done = isReturning || i < idx || (i === idx && isPresenting);
+      const current = !isReturning && i === idx && !isPresenting;
+      const cls = "tour-step" + (done ? " done" : "") + (current ? (isPaused ? " paused" : " current") : "");
+      stepper.append(el("span", { class: cls, title: ex.name }, done && (isReturning || i < idx) ? "✓" : String(i + 1)));
+      if (i < total - 1) {
+        stepper.append(el("span", { class: "tour-line" + ((isReturning || i < idx) ? " done" : "") }));
+      }
+    });
+
+    let primaryLabel = t("next_exhibit");
+    if (isPaused) primaryLabel = t("resume_tour");
+    else if (isReturning) primaryLabel = t("returning_start");
+    else if (isLast && isPresenting) primaryLabel = t("finish_tour");
+
+    const actions = el("div", { class: "tour-actions" },
+      el("button", {
+        type: "button",
+        class: "primary",
+        disabled: isReturning ? "" : null,
+        onclick: advanceGuidedTour,
+      }, primaryLabel),
+      el("button", { type: "button", class: "ghost", onclick: endGuidedTour }, t("end_tour"))
+    );
+
+    const headLabel = isReturning ? t("tour_returning_label") : (isPaused ? t("tour_paused_label") : t("tour_active_label"));
+
+    bar.append(
+      el("div", { class: "tour-card" },
+        el("div", { class: "tour-head" },
+          el("span", { class: "tour-label" }, headLabel),
+          el("span", { class: "tour-count" }, stepText)
+        ),
+        stepper,
+        actions
+      )
+    );
+  }
+
+  async function goToTourStep(index) {
+    if (index >= state.exhibits.length) {
+      await completeGuidedTour();
+      return;
+    }
+    state.tour.active = true;
+    state.tour.index = index;
+    state.tour.phase = "moving";
+    renderTourBar();
+
+    const target = state.exhibits[index];
+    const data = await robotCall("/api/robot/navigate", { exhibit_id: target.id });
+    if (!data) {
+      state.tour.phase = "paused";
+      renderTourBar();
+      return;
+    }
+    if (data.already_there) {
+      await handleTourArrival(target.id);
+    } else if (index > 0) {
+      const msg = t("going_to") + shortName(target.name);
+      toast(msg);
+      speak(msg);
+    }
+  }
+
+  async function startGuidedTour() {
+    if (!state.exhibits.length || state.returningHome) return;
+    const first = state.exhibits[0];
+    const farFromStart = !isAtStart(25);
+
+    state.tour.active = true;
+    state.tour.index = 0;
+
+    if (farFromStart) {
+      state.tour.phase = "returning";
+      renderTourBar();
+      const intro = t("tour_via_start") + shortName(first.name) + ".";
+      addSystem("🧭 " + intro);
+      speak(intro);
+      const backOk = await returnToStart({ announce: false });
+      if (!backOk || !state.tour.active) {
+        if (state.tour.active) {
+          state.tour.phase = "paused";
+          renderTourBar();
+        }
+        return;
+      }
+    } else {
+      const intro = t("tour_started") + shortName(first.name) + ".";
+      addSystem("🧭 " + intro);
+      speak(intro);
+    }
+    await goToTourStep(0);
+  }
+
+  async function advanceGuidedTour() {
+    if (!state.tour.active || state.tour.phase === "returning") return;
+    if (state.tour.phase === "paused") {
+      const p = curPose();
+      if (state.tour.index === 0 && !isAtStart(25) && Math.hypot(p.x_cm - state.exhibits[0].x_cm, p.y_cm - state.exhibits[0].y_cm) > 30) {
+        await startGuidedTour();
+        return;
+      }
+      await goToTourStep(state.tour.index);
+      return;
+    }
+    if (state.tour.index >= state.exhibits.length - 1 && state.tour.phase === "presenting") {
+      await completeGuidedTour();
+      return;
+    }
+    await goToTourStep(state.tour.index + 1);
+  }
+
+  async function handleTourArrival(exhibitId) {
+    if (!state.tour.active) return;
+    state.tour.phase = "presenting";
+    renderTourBar();
+    try {
+      const ex = await getExhibit(exhibitId);
+      const story = `${ex.nume}: ${describe(ex)}`;
+      addBot(story, { lang: "ro" });
+      speak(story, { lang: "ro" });
+    } catch {
+      /* fallback if exhibit details cannot be loaded */
+    }
+  }
+
+  async function completeGuidedTour() {
+    state.tour.phase = "returning";
+    renderTourBar();
+    const returned = await returnToStart({ announce: false });
+    state.tour = { active: false, index: 0, phase: "idle" };
+    renderTourBar();
+    drawRoute(null);
+    if (returned) {
+      const doneMsg = t("tour_completed");
+      addBot(doneMsg, {});
+      speak(doneMsg);
+    }
+  }
+
+  async function endGuidedTour() {
+    returnCancelled = true;
+    const wasMoving = (state.tour.phase === "moving" || state.tour.phase === "returning") && state.robot && state.robot.is_moving;
+    state.tour = { active: false, index: 0, phase: "idle" };
+    renderTourBar();
+    drawRoute(null);
+    stopSpeaking();
+    if (wasMoving) await robotCall("/api/robot/stop", {});
+    addSystem(t("tour_ended"));
   }
 
   // -------------------------------------------------------------- robot status
@@ -483,13 +1001,23 @@
     return dist <= 10 ? best : null;
   }
 
-  function applyState(s) {
+  function applyState(s, { snap = false } = {}) {
     if (!s) return;
     state.robot = s;
-    if (s.pose) drawRobot(s.pose);
+    if (s.pose) {
+      if (snap) {
+        stopMotionLoop();
+        drawRobot(s.pose, { addTrail: false });
+      } else if (s.is_moving) {
+        syncProgressPose(s.pose);
+      } else {
+        settleToFinalPose(s.pose);
+      }
+    }
     mapRefs.robot && mapRefs.robot.classList.toggle("uncertain", s.pose_confident === false);
-    if (!s.is_moving) drawRoute(null);
+    if (!s.is_moving && !state.returningHome) drawRoute(null);
     renderStatus();
+    if (!state.tour.active) renderTourBar();
   }
 
   function setTransient(cls, label, ms = 6000) {
@@ -503,9 +1031,10 @@
     const badge = $("#robot-badge"), text = $("#robot-status-text");
     if (!s) { badge.textContent = t("connecting"); text.textContent = ""; return; }
     let cls = "", label = t("idle"), detail = "";
-    if (s.is_moving) {
+    if (s.is_moving || state.returningHome) {
       cls = "moving"; label = t("moving");
-      if (s.current_kind === "navigate") detail = t("heading_to") + exhibitName(s.target_exhibit_id);
+      if (state.returningHome) detail = t("returning_start");
+      else if (s.current_kind === "navigate") detail = t("heading_to") + exhibitName(s.target_exhibit_id);
       else if (s.current_kind === "manual") detail = t("manual_move") + (T[state.lang].actions[s.current_action] || "");
       else if ((s.current_kind || "").startsWith("gesture")) detail = t("gesture");
     } else {
@@ -533,6 +1062,7 @@
   }
 
   function connectEvents() {
+    if (source) source.close();
     source = new EventSource("/api/robot/events");
     source.onopen = () => { connected = true; updateConn(); };
     source.onerror = () => { connected = false; updateConn(); };
@@ -546,46 +1076,90 @@
     const local = (m) => (m && (m[state.lang] || m.ro)) || "";
     switch (ev.type) {
       case "progress":
-        if (ev.estimated_pose) drawRobot(ev.estimated_pose);
+        if (ev.estimated_pose) syncProgressPose(ev.estimated_pose);
         if (ev.state) { state.robot = ev.state; renderStatus(); }
         return;
       case "plan_started":
         applyState(ev.state);
+        if (ev.plan) startPlanAnimation(ev.plan);
         if (ev.plan && ev.plan.target_exhibit_id) drawRoute(ev.plan.target_exhibit_id);
         return;
       case "arrived": {
-        const mine = isMine(); state.myPlan = null;
+        const mine = isMine();
+        recordFinishedPlan(ev);
+        state.myPlan = null;
         applyState(ev.state); setTransient("arrived", t("arrived"));
         const text = local(ev.message);
-        if (mine) { addSystem("✓ " + text); speak(text); } else toast(text);
+        if (mine) { addSystem("✓ " + text); if (!state.tour.active) speak(text); } else toast(text);
+        if (state.tour.active) {
+          const target = state.exhibits[state.tour.index];
+          if (target) handleTourArrival(target.id);
+        }
         return;
       }
       case "obstacle": {
-        const mine = isMine(); state.myPlan = null;
+        const mine = isMine();
+        recordFinishedPlan(ev);
+        state.myPlan = null;
+        returnCancelled = true;
+        stopMotionLoop();
         applyState(ev.state); setTransient("obstacle", t("obstacle"), 10000);
         const text = local(ev.message);
-        toast(text, { warn: true });
-        if (mine) { addSystem("⚠ " + text, { warn: true }); speak(text, { force: state.profile === "visually_impaired" }); }
+        if (!isDuplicateAlert(text)) {
+          toast(text, { warn: true });
+          if (mine) {
+            addSystem("⚠ " + text, { warn: true });
+            speak(text, { force: state.profile === "visually_impaired" });
+          }
+        }
+        if (pendingManualDone) pendingManualDone("obstacle");
+        if (state.tour.active && (state.tour.phase === "moving" || state.tour.phase === "returning")) {
+          state.tour.phase = "paused";
+          renderTourBar();
+        }
         return;
       }
       case "error": {
-        const mine = isMine(); state.myPlan = null;
+        const mine = isMine();
+        recordFinishedPlan(ev);
+        state.myPlan = null;
+        returnCancelled = true;
+        stopMotionLoop();
         applyState(ev.state); setTransient("error", t("error"), 10000);
         const text = local(ev.message);
-        toast(text, { warn: true });
-        if (mine) addSystem("⚠ " + text, { warn: true });
+        if (!isDuplicateAlert(text)) {
+          toast(text, { warn: true });
+          if (mine) addSystem("⚠ " + text, { warn: true });
+        }
+        if (pendingManualDone) pendingManualDone("error");
+        if (state.tour.active && (state.tour.phase === "moving" || state.tour.phase === "returning")) {
+          state.tour.phase = "paused";
+          renderTourBar();
+        }
         return;
       }
       case "plan_finished":
-        if (ev.outcome === "stopped") setTransient("", t("stopped"), 4000);
+        recordFinishedPlan(ev);
+        if (ev.outcome === "stopped") {
+          returnCancelled = true;
+          stopMotionLoop();
+          setTransient("", t("stopped"), 4000);
+          if (state.tour.active && (state.tour.phase === "moving" || state.tour.phase === "returning")) {
+            state.tour.phase = "paused";
+            renderTourBar();
+          }
+        }
         state.myPlan = null;
         applyState(ev.state);
+        if (pendingManualDone) pendingManualDone(ev.outcome || "completed");
         return;
       case "pose_reset":
+        returnCancelled = true;
+        stopMotionLoop();
         state.trail = []; mapRefs.trail && mapRefs.trail.setAttribute("points", "");
-        applyState(ev.state);
+        applyState(ev.state, { snap: true });
         return;
-      default: // hello, segment_started, stop_requested
+      default:
         applyState(ev.state);
     }
   }
@@ -596,7 +1170,10 @@
       const { ok, status, data } = await api(path, { method: "POST", body: body || {} });
       if (status === 409) { toast((data && data.message && data.message[state.lang]) || t("busy"), { warn: true }); speak(t("busy")); return null; }
       if (!ok) { toast(`⚠ ${(data && data.detail) || status}`, { warn: true }); return null; }
-      if (data && data.plan) markMyPlan(data.plan);
+      if (data && data.plan) {
+        markMyPlan(data.plan);
+        startPlanAnimation(data.plan);
+      }
       if (data && data.robot_state && !connected) applyState(data.robot_state);
       if (okMsg) toast(okMsg);
       return data;
@@ -607,7 +1184,9 @@
   }
 
   async function stopRobot() {
+    returnCancelled = true;
     stopSpeaking();
+    stopMotionLoop();
     await robotCall("/api/robot/stop", {}, { okMsg: t("stop_sent") });
   }
 
@@ -699,7 +1278,7 @@
       if (id) sendMessage(t("tell_me") + exhibitName(id));
     });
     $("#exhibit-sheet").addEventListener("close", () => { state.openExhibitId = null; });
-    $("#exhibit-sheet").addEventListener("click", (e) => { if (e.target.id === "exhibit-sheet") closeSheet(); }); // backdrop
+    $("#exhibit-sheet").addEventListener("click", (e) => { if (e.target.id === "exhibit-sheet") closeSheet(); });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") stopSpeaking(); });
   }
 

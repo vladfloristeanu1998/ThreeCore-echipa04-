@@ -13,6 +13,9 @@
  *            remaining distance; after BLOCKED_GIVE_UP_MS the move is cancelled (ACK:OBSTACLE)
  *      * APPROACH: drive forward/back until the exhibit stand is exactly TARGET cm away
  *      * DIST: current distance reading (for position correction on the laptop)
+ *  - Rolling-ball tilt switch (D6): robot tipped over -> motors off at once, two-tone alarm on the
+ *    buzzer, movement commands refused (ACK:ROLLOVER) until it is back on its wheels; the ESP32
+ *    is told (EVT:ROLLOVER). STOP silences the alarm.
  *  - UART link to the ESP32 bridge (SoftwareSerial, 9600 bps, '\n'-terminated)
  *
  *  ESP32 -> Arduino
@@ -29,15 +32,18 @@
  *    DIST:<cm>                      reply to CMD:DIST (-1 = nothing within ~2 m)
  *    EVT:PAUSED,<cm> | EVT:BUZZER | EVT:RESUMED   FWD waiting for an obstacle (informational)
  *    EVT:WALL,<cm>                  sent right before ACK:OBSTACLE when it stopped at a wall/stand
+ *    EVT:ROLLOVER,1 | EVT:ROLLOVER,0 robot tipped over (repeated every 2 s) / back on its wheels
+ *    ACK:ROLLOVER,<elapsed_ms>[,<cm>]  move ended / refused because the robot is tipped over
  *    BOOT                           sent once after every reset
- *  elapsed_ms is always the time the motors really ran (pauses excluded), so the laptop's
- *  dead reckoning stays correct.
+ *  elapsed_ms is "full-speed-equivalent" motor time: pauses are excluded and the slower gentle
+ *  start is compensated (the move runs a few ms longer), so distance = elapsed / ms-per-cm holds
+ *  exactly and the laptop's dead reckoning stays correct.
  *
  *  STOP while a move runs -> exactly ONE reply (ACK:OK,<elapsed>[,<cm>]) that closes that move.
  *  STOP while idle        -> "ACK:OK,0".
  *
  *  USB Serial Monitor (115200 baud, "Newline"): same commands with or without "CMD:"
- *  (e.g. "FWD,160,1500", "APPROACH,120,6000,15"), plus HELP, STATUS, DIST, BEEP, SONAR
+ *  (e.g. "FWD,160,1500", "APPROACH,120,6000,15"), plus HELP, STATUS, DIST, BEEP, SONAR, TILT
  *  (prints every reading), TEST (spins each wheel forward in turn) and TRIM (e.g. "TRIM M3 112").
  *  Any line ending works (Newline, Carriage return, Both, or none).
  *
@@ -93,6 +99,21 @@
 #define APPROACH_SLOW_ZONE  12    // within target + this many cm: drive at APPROACH_SLOW_PWM
 #define APPROACH_SLOW_PWM   90    // slow final approach (raise if the motors stall)
 #define APPROACH_MIN_CM     5     // targets below this are rejected (sensor blind zone ~3 cm)
+
+// --- Tilt switch: roll-over detection ----------------------------------------------------
+// 4-pin rolling-ball switch: one leg to D6, one leg to GND (internal pull-up is used). If TILT
+// never changes, the two legs you used are connected inside the switch: use the other pair.
+#define TILT_PIN            6
+#define TILT_UPRIGHT_LEVEL  -1    // -1 = learn at power-up (robot must stand on its wheels), or LOW / HIGH
+#define TILT_SAMPLE_MS      10
+#define TILT_CONFIRM_MS     600   // tilted ~this long (short rattling while driving ignored) = rolled over
+#define UPRIGHT_CONFIRM_MS  1500  // upright this long without interruption = back on its wheels
+#define ROLLOVER_REPEAT_MS  2000  // repeat EVT:ROLLOVER,1 while tipped over (a lost line is recovered)
+#define ROLLOVER_ALARM      1     // 1 = siren on the buzzer while tipped over, 0 = silent
+#define ROLLOVER_HZ_HIGH    2500  // two-tone siren (sounds different from the obstacle beeps)
+#define ROLLOVER_HZ_LOW     1500
+#define ROLLOVER_TONE_MS    150
+#define STOP_MUTES_ALARM    1     // STOP (website / laptop / Serial) silences the siren until next time
 
 // --- Motor shield ------------------------------------------------------------------------
 #define PCA9685_ADDR      0x00    // 0x00 = auto-detect (tries 0x60..0x63, 0x40..0x43)
@@ -172,7 +193,8 @@ struct Move {
   uint8_t  action;      // ACT_FWD..ACT_ROT_R, or ACT_APPROACH
   uint8_t  speed;
   uint16_t duration;    // timed moves: motor time; APPROACH: max motor time
-  uint32_t runMs;       // motor time accumulated before the current driving phase
+  uint32_t runMs;       // full-speed-equivalent motor time of the finished driving phases
+  uint16_t segRamp;     // ramp length of the current driving phase (for the time compensation)
   uint32_t segStart;    // start of the current driving phase
   Phase    phase;
   Source   src;
@@ -206,7 +228,19 @@ uint32_t lastRampMs = 0;
 bool     beepOn = false;
 uint32_t beepToggleMs = 0;
 
+int      tiltUprightLevel = LOW;       // learned at power-up (or TILT_UPRIGHT_LEVEL)
+int16_t  tiltScore = 0;                // grows while tilted, shrinks (faster) while upright
+bool     rolledOver = false;
+uint32_t lastTiltSampleMs = 0;
+uint32_t uprightSinceMs = 0;
+uint32_t lastRolloverEvtMs = 0;
+uint8_t  uprightEvtRepeats = 0;        // EVT:ROLLOVER,0 is sent twice
+bool     alarmMuted = false;           // roll-over siren silenced with STOP
+bool     alarmHigh = false;
+uint32_t alarmToggleMs = 0;
+
 void approachStep(int cm);             // defined below
+void printTilt();                      // defined below
 
 char espLine[CMD_LINE_MAX + 1]; uint8_t espLen = 0; bool espOverflow = false;
 char usbLine[CMD_LINE_MAX + 1]; uint8_t usbLen = 0; bool usbOverflow = false;
@@ -243,6 +277,12 @@ void sendEvent(const char *name, int value, bool withValue) {
 }
 
 void sendAck(Source s, const char *status, int32_t elapsed) { sendAckFull(s, status, elapsed, false, -1); }
+
+// Event that goes to the ESP32 whatever the source of the current move (e.g. roll-over)
+void sendEventAlways(const char *name, int value) {
+  Serial.print(F("EVT:")); Serial.print(name); Serial.print(','); Serial.println(value);
+  espSerial.print(F("EVT:")); espSerial.print(name); espSerial.print(','); espSerial.print(value); espSerial.print('\n');
+}
 
 uint8_t parseAction(const char *s) {
   for (uint8_t i = 0; i < ACT_INVALID; i++) {
@@ -412,9 +452,21 @@ void resetDistHistory() { distHistory[0] = distHistory[1] = distHistory[2] = -1;
 bool isClose(int cm) { return cm > 0 && cm < OBSTACLE_CM; }
 
 // ------------------------------------------------------------------------- movements
+// Time "lost" by the gentle start after t ms of a phase with ramp length len: the ramp goes
+// linearly from RAMP_START_PWM to the full speed, so it covers less distance than full speed.
+uint32_t rampDeficit(uint32_t t, uint16_t len, uint8_t speed) {
+  if (!len || speed <= RAMP_START_PWM) return 0;
+  if (t > len) t = len;
+  // distance-equivalent time of the ramp part = integral of pwm(t)/speed dt
+  uint32_t equiv = ((uint32_t)RAMP_START_PWM * t + (uint32_t)(speed - RAMP_START_PWM) * t * t / (2UL * len)) / speed;
+  return t - equiv;
+}
+
+// Full-speed-equivalent motor time (pauses excluded, gentle start compensated)
 uint32_t motorTime(uint32_t now) {
-  uint32_t t = mv.runMs + (mv.phase == PH_DRIVING ? now - mv.segStart : 0);
-  return t;
+  if (mv.phase != PH_DRIVING) return mv.runMs;
+  uint32_t t = now - mv.segStart;
+  return mv.runMs + t - rampDeficit(t, mv.segRamp, mv.speed);
 }
 
 // Start (or continue) driving, with the gentle start ramp
@@ -431,6 +483,7 @@ void beginDriving(uint32_t now) {
     rampLen = 0;
     driveAction(mv.action, mv.speed);
   }
+  mv.segRamp = rampLen;
 }
 
 void finishMove(const char *status) {
@@ -438,6 +491,7 @@ void finishMove(const char *status) {
   if (elapsed > mv.duration) elapsed = mv.duration;
   rampLen = 0;
   buzzerOff();
+  mv.buzzing = false;
   brakeAll();
   mv.active = false;
   if (mv.action == ACT_APPROACH) sendAckFull(mv.src, status, (int32_t)elapsed, true, filteredCm);
@@ -445,7 +499,7 @@ void finishMove(const char *status) {
 }
 
 void pauseForObstacle(uint32_t now, int cm) {
-  if (mv.phase == PH_DRIVING) mv.runMs += now - mv.segStart;
+  if (mv.phase == PH_DRIVING) mv.runMs = motorTime(now);
   mv.phase = PH_PAUSED;
   mv.pauseStart = now;
   mv.clearCount = 0;
@@ -497,10 +551,11 @@ bool ensureShield(Source src) {
 
 void startMove(uint8_t action, uint8_t speed, uint16_t duration, Source src) {
   if (mv.active) { sendAck(src, "ERR", -1); return; }                 // one move at a time
+  if (rolledOver) { sendAck(src, "ROLLOVER", 0); return; }            // tipped over: never drive
   if (!ensureShield(src)) return;
   uint32_t now = millis();
   mv.active = true; mv.action = action; mv.speed = speed; mv.duration = duration;
-  mv.runMs = 0; mv.src = src; mv.buzzing = false;
+  mv.runMs = 0; mv.segRamp = 0; mv.src = src; mv.buzzing = false;
   Serial.print(F("MOVE ")); Serial.print(ACTION_NAMES[action]); Serial.print(' ');
   Serial.print(speed); Serial.print(' '); Serial.println(duration);
 
@@ -529,9 +584,10 @@ void startMove(uint8_t action, uint8_t speed, uint16_t duration, Source src) {
 
 void startApproach(uint8_t speed, uint16_t maxMs, uint8_t target, Source src) {
   if (mv.active) { sendAck(src, "ERR", -1); return; }
+  if (rolledOver) { sendAckFull(src, "ROLLOVER", 0, true, -1); return; }
   if (!ensureShield(src)) return;
   mv.active = true; mv.action = ACT_APPROACH; mv.speed = speed; mv.duration = maxMs;
-  mv.runMs = 0; mv.src = src; mv.target = target; mv.buzzing = false;
+  mv.runMs = 0; mv.segRamp = 0; mv.src = src; mv.target = target; mv.buzzing = false;
   mv.phase = PH_DRIVING; mv.segStart = millis();
   mv.driveAction = ACT_INVALID; mv.drivePwm = 0;
   rampLen = 0;
@@ -562,6 +618,7 @@ void approachStep(int cm) {
 }
 
 void stopCommand(Source src) {
+  if (rolledOver && STOP_MUTES_ALARM) alarmMuted = true;   // silence the roll-over siren
   if (mv.active) {
     Source moveSrc = mv.src;
     finishMove("OK");                                  // closes the interrupted move
@@ -613,7 +670,7 @@ void printHelp() {
   Serial.println(F("Commands: [CMD:]ACTION,SPEED,DURATION_MS  e.g. FWD,160,1500"));
   Serial.println(F("ACTION = FWD BACK LEFT RIGHT ROT_L ROT_R STOP"));
   Serial.println(F("APPROACH,SPEED,MAX_MS,TARGET_CM  e.g. APPROACH,120,6000,15"));
-  Serial.println(F("HELP | STATUS | DIST | BEEP | SONAR (print readings) | TEST (each wheel forward 0.8 s)"));
+  Serial.println(F("HELP | STATUS | DIST | BEEP | TILT | SONAR (print readings) | TEST (each wheel forward 0.8 s)"));
   Serial.println(F("TRIM (show) | TRIM M3 112 (wheel power in %, 50-150; >100 = stronger)"));
 }
 
@@ -627,6 +684,7 @@ void printStatus() {
     Serial.print(ACTION_NAMES[mv.action]);
     Serial.println(mv.phase == PH_PAUSED ? F(" (paused: obstacle)") : F(""));
   }
+  printTilt();
   printTrim();
 }
 
@@ -666,6 +724,7 @@ void handleLine(char *line, Source src) {
     if (strcasecmp(line, "STATUS") == 0) { printStatus(); return; }
     if (strcasecmp(line, "TEST") == 0)   { wheelTest(); return; }
     if (strcasecmp(line, "BEEP") == 0)   { tone(BUZZER_PIN, BUZZER_HZ, 300); return; }
+    if (strcasecmp(line, "TILT") == 0)   { printTilt(); return; }
     if (strcasecmp(line, "SONAR") == 0)  {
       sonarDebug = !sonarDebug;
       Serial.println(sonarDebug ? F("SONAR printing ON (type SONAR again to stop)") : F("SONAR printing OFF"));
@@ -724,6 +783,79 @@ void readPort(Stream &port, char *buf, uint8_t &len, bool &overflow, Source src)
       overflow = true;                         // too long: reject the whole line
     }
   }
+}
+
+// ----------------------------------------------------------------------- tilt switch
+void tiltInit() {
+  pinMode(TILT_PIN, INPUT_PULLUP);
+  if (TILT_UPRIGHT_LEVEL == LOW || TILT_UPRIGHT_LEVEL == HIGH) { tiltUprightLevel = TILT_UPRIGHT_LEVEL; return; }
+  uint8_t high = 0;                                   // learn: majority of 20 readings over ~100 ms
+  for (uint8_t i = 0; i < 20; i++) { if (digitalRead(TILT_PIN) == HIGH) high++; delay(5); }
+  tiltUprightLevel = high >= 10 ? HIGH : LOW;
+  Serial.print(F("Tilt switch: upright = ")); Serial.println(tiltUprightLevel == HIGH ? F("HIGH") : F("LOW"));
+}
+
+void onRolledOver() {
+  rolledOver = true;
+  Serial.println(F("!! ROLLED OVER -> motors off"));
+  if (mv.active) finishMove("ROLLOVER");             // closes the running move (ACK:ROLLOVER,...)
+  else { buzzerOff(); brakeAll(); }
+  sendEventAlways("ROLLOVER", 1);
+  lastRolloverEvtMs = millis();
+  alarmMuted = false;                                 // siren starts (see updateAlarm)
+  alarmToggleMs = 0;
+}
+
+// Two-tone siren while tipped over (non-blocking, called every loop)
+void updateAlarm(uint32_t now) {
+  if (!ROLLOVER_ALARM || !rolledOver || alarmMuted) return;
+  if (alarmToggleMs && now - alarmToggleMs < ROLLOVER_TONE_MS) return;
+  alarmToggleMs = now ? now : 1;
+  alarmHigh = !alarmHigh;
+  tone(BUZZER_PIN, alarmHigh ? ROLLOVER_HZ_HIGH : ROLLOVER_HZ_LOW);
+}
+
+void onUpright() {
+  rolledOver = false;
+  tiltScore = 0;
+  buzzerOff();                                        // siren off
+  Serial.println(F("Back on its wheels"));
+  sendEventAlways("ROLLOVER", 0);
+  uprightEvtRepeats = 1;                              // send it once more a bit later
+  lastRolloverEvtMs = millis();
+}
+
+void updateTilt(uint32_t now) {
+  if (now - lastTiltSampleMs < TILT_SAMPLE_MS) return;
+  lastTiltSampleMs = now;
+  bool tilted = digitalRead(TILT_PIN) != tiltUprightLevel;
+
+  if (!rolledOver) {
+    // Integrator: +1 step per tilted sample, -2 per upright sample -> rattling while driving
+    // (short, mostly-upright contacts) never adds up; a robot on its side/back is tilted 100%.
+    tiltScore += tilted ? TILT_SAMPLE_MS : -2 * TILT_SAMPLE_MS;
+    if (tiltScore < 0) tiltScore = 0;
+    if (tiltScore >= TILT_CONFIRM_MS) onRolledOver();
+    if (uprightEvtRepeats && now - lastRolloverEvtMs >= 300) {
+      uprightEvtRepeats = 0;
+      sendEventAlways("ROLLOVER", 0);
+    }
+    return;
+  }
+
+  if (tilted) uprightSinceMs = now;                   // any tilt restarts the upright timer
+  else if (now - uprightSinceMs >= UPRIGHT_CONFIRM_MS) { onUpright(); return; }
+  if (now - lastRolloverEvtMs >= ROLLOVER_REPEAT_MS) {
+    lastRolloverEvtMs = now;
+    sendEventAlways("ROLLOVER", 1);                   // keep the ESP32 in sync
+  }
+}
+
+void printTilt() {
+  int level = digitalRead(TILT_PIN);
+  Serial.print(F("Tilt D")); Serial.print(TILT_PIN); Serial.print(F(" = ")); Serial.print(level == HIGH ? F("HIGH") : F("LOW"));
+  Serial.print(F(" (upright = ")); Serial.print(tiltUprightLevel == HIGH ? F("HIGH") : F("LOW"));
+  Serial.print(F(")  -> ")); Serial.println(rolledOver ? F("ROLLED OVER") : (level == tiltUprightLevel ? F("upright") : F("tilted")));
 }
 
 // ----------------------------------------------------------------------- per-loop work
@@ -822,6 +954,7 @@ void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   buzzerOff();
   mv.active = false;
+  tiltInit();
 
   Wire.begin();
   Wire.setClock(400000);
@@ -839,6 +972,8 @@ void loop() {
   if (usbLen && millis() - usbLastCharMs > 150) endLine(usbLine, usbLen, usbOverflow, SRC_USB);
 
   uint32_t now = millis();
+  updateTilt(now);
+  updateAlarm(now);
   if (mv.active) {
     updateRamp(now);
     if (mv.action == ACT_APPROACH) updateApproach(now);

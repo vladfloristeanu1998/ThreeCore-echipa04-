@@ -29,6 +29,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ro": "Am pierdut legătura cu robotul. Poziția de pe hartă poate fi inexactă.",
         "en": "I lost the connection to the robot. The position on the map may be inaccurate.",
     },
+    "rollover": {
+        "ro": "Atenție: robotul s-a răsturnat! Motoarele sunt oprite. Te rog să-l pui înapoi pe roți.",
+        "en": "Warning: the robot has tipped over! The motors are off. Please put it back on its wheels.",
+    },
+    "upright": {
+        "ro": "Robotul este din nou pe roți și poate continua turul.",
+        "en": "The robot is back on its wheels and can continue the tour.",
+    },
     "unknown_exhibit": {
         "ro": "Nu am informații verificate despre acest exponat.",
         "en": "I have no verified information about this exhibit.",

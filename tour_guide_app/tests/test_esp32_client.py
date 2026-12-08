@@ -103,3 +103,12 @@ def test_stop_never_raises():
         raise httpx.ConnectError("down", request=request)
 
     assert asyncio.run(client_with(handler).stop()) is False
+
+
+def test_rollover_reply_is_parsed():
+    def handler(request):
+        return httpx.Response(200, json={"status": "ROLLOVER", "executed": "FWD", "obstacle_detected": False,
+                                         "elapsed_ms": 640, "detail": "rolled_over"})
+
+    res = asyncio.run(client_with(handler).move(SEG))
+    assert res.status is MoveStatus.ROLLOVER and res.elapsed_ms == 640 and res.elapsed_source == "device"

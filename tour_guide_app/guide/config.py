@@ -72,7 +72,7 @@ class SimulationConfig:
 class LlmConfig:
     """Gemini settings."""
 
-    api_key: str = "AQ.Ab8RN6JZ7E1Z9mJ-8_KnA1EF622CGt5tIYUEGQAWdBLElI0vXg"
+    api_key: str = ""
     model: str = "gemini-3.8-flash"
     api_base: str = "https://generativelanguage.googleapis.com/v1beta"
     timeout_s: float = 20.0

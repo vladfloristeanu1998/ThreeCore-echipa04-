@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .controller import Gesture, RobotBusyError, RobotController
+from .controller import Gesture, RobotBusyError, RobotController, RobotRolledOverError
 from .knowledge import KnowledgeBase, Language, Profile
 from .llm import DecisionContext, ResilientBrain, RobotAction, sanitize_decision
 from .messages import msg
@@ -40,6 +40,8 @@ class TourGuideService:
             if action_status == "rejected_busy":
                 # Spec: reject with a "robot is busy" reply (the LLM text may promise a move).
                 reply = msg("busy", language.value)
+            elif action_status == "rejected_rollover":
+                reply = msg("rollover", language.value)
             elif action_status == "already_there":
                 reply = f"{msg('already_there', language.value)} {reply}"
 
@@ -86,9 +88,9 @@ class TourGuideService:
                 info = self.controller.start_gesture(decision.gesture)
                 return ("gesture", info.as_dict()) if info else ("none", None)
 
-        except RobotBusyError:
+        except RobotBusyError as exc:
             if action in (RobotAction.NAVIGATE, RobotAction.MOVE_MANUAL):
-                return "rejected_busy", None
+                return ("rejected_rollover" if isinstance(exc, RobotRolledOverError) else "rejected_busy"), None
             return "none", None  # a gesture losing the race is not worth mentioning
         except ValueError as exc:
             log.warning("Invalid robot command from decision %s: %s", decision, exc)

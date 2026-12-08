@@ -16,6 +16,10 @@
  *                 TIMEOUT = max_ms used up first (distance_cm -1 = nothing seen ahead)
  *    GET  /distance -> 200 {"status":"OK","distance_cm":42}       (-1 = nothing within ~2 m)
  *
+ *  Roll-over (tilt switch on the Arduino): GET /status -> "rolled_over": true while the robot is
+ *  tipped over (the laptop polls it). Moves end / are refused with
+ *  {"status":"ROLLOVER", ..., "detail":"rolled_over"}.
+ *
  *  FWD ending in "status":"OBSTACLE" carries "detail":"wall" (stopped quietly at a wall/stand)
  *  or "detail":"blocked" (a person/object stayed in the way for 30 s).
  *
@@ -102,6 +106,8 @@ char     lastAck[SERIAL_LINE_MAX + 1] = "";
 uint32_t moveCount = 0, obstacleCount = 0, errorCount = 0, arduinoResets = 0;
 bool     robotBlocked = false, robotBuzzing = false;
 uint32_t pauseCount = 0, wallCount = 0;           // diagnostics: how often FWD paused / stopped at a wall
+bool     robotRolledOver = false;                 // from the Arduino's tilt switch (EVT:ROLLOVER)
+uint32_t rolloverCount = 0;
 int      lastPauseCm = -1;
 int      lastDistanceCm = -1;
 uint32_t lastDistanceMs = 0;
@@ -241,6 +247,13 @@ void answerDistance(int cm) {
 
 void handleEvent(char *evt) {
   uint32_t now = millis();
+  if (strncmp(evt, "ROLLOVER,", 9) == 0) {
+    bool rolled = evt[9] == '1';
+    if (rolled && !robotRolledOver) { rolloverCount++; Serial.println("!! Robot ROLLED OVER"); }
+    if (!rolled && robotRolledOver) Serial.println("Robot back on its wheels");
+    robotRolledOver = rolled;
+    return;
+  }
   bool paused = strncmp(evt, "PAUSED", 6) == 0;
   if (strncmp(evt, "WALL", 4) == 0) { wallCount++; if (pendingSlot >= 0) slots[pendingSlot].wall = true; return; }
   if (paused) { pauseCount++; const char *c = strchr(evt, ','); lastPauseCm = c ? (int)strtol(c + 1, NULL, 10) : -1; }
@@ -270,6 +283,7 @@ void handleArduinoLine(char *line) {
 
   if (strcmp(line, "BOOT") == 0) {                   // Arduino was reset (e.g. brownout)
     arduinoResets++;
+    robotRolledOver = false;                         // it re-learns "upright" at power-up
     if (pendingSlot >= 0) {
       Slot &s = slots[pendingSlot];
       pendingSlot = -1;
@@ -299,6 +313,14 @@ void handleArduinoLine(char *line) {
   if (pendingSlot < 0) return;                       // e.g. reply to a STOP while idle
   Slot &s = slots[pendingSlot];
   pendingSlot = -1;
+
+  if (strcmp(status, "ROLLOVER") == 0) {             // tipped over: move ended or refused
+    if (!robotRolledOver) { rolloverCount++; Serial.println("!! Robot ROLLED OVER"); }
+    robotRolledOver = true;
+    if (strcmp(s.action, "APPROACH") == 0) sendMoveResultCm(s, 200, "ROLLOVER", "APPROACH", false, elapsed, "rolled_over", true, cm);
+    else                                   sendMoveResult(s, 200, "ROLLOVER", s.action, false, elapsed, "rolled_over");
+    return;
+  }
 
   if (strcmp(s.action, "APPROACH") == 0) {           // OK / TIMEOUT / ERR (+ distance)
     if (strcmp(status, "OK") == 0 || strcmp(status, "TIMEOUT") == 0) {
@@ -431,16 +453,18 @@ void routeStop(int idx) {
 }
 
 void routeStatus(int idx) {
-  char json[700];
+  char json[760];
   uint32_t now = millis();
   snprintf(json, sizeof(json),
            "{\"status\":\"OK\",\"hostname\":\"%s.local\",\"ip\":\"%s\",\"rssi\":%d,\"uptime_ms\":%lu,"
-           "\"busy\":%s,\"blocked\":%s,\"buzzer\":%s,\"pauses\":%lu,\"last_pause_cm\":%d,\"walls\":%lu,"
+           "\"busy\":%s,\"rolled_over\":%s,\"rollovers\":%lu,"
+           "\"blocked\":%s,\"buzzer\":%s,\"pauses\":%lu,\"last_pause_cm\":%d,\"walls\":%lu,"
            "\"last_distance_cm\":%d,\"last_distance_age_ms\":%ld,"
            "\"arduino_last_seen_ms\":%ld,\"last_ack\":\"%s\",\"moves\":%lu,"
            "\"obstacles\":%lu,\"errors\":%lu,\"arduino_resets\":%lu}",
            HOSTNAME, WiFi.localIP().toString().c_str(), WiFi.RSSI(), (unsigned long)now,
-           pendingSlot >= 0 ? "true" : "false", robotBlocked ? "true" : "false", robotBuzzing ? "true" : "false",
+           pendingSlot >= 0 ? "true" : "false", robotRolledOver ? "true" : "false", (unsigned long)rolloverCount,
+           robotBlocked ? "true" : "false", robotBuzzing ? "true" : "false",
            (unsigned long)pauseCount, lastPauseCm, (unsigned long)wallCount,
            lastDistanceCm, lastDistanceMs ? (long)(now - lastDistanceMs) : -1L,
            lastArduinoMs ? (long)(now - lastArduinoMs) : -1L, lastAck,

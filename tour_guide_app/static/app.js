@@ -17,6 +17,7 @@
       online: "Conectat", offline: "Fără legătură", settings: "Setări", language: "Limba", profile: "Mod vizitator",
       p_standard: "Standard", p_vi: "Nevăzători", p_kids: "Copii", voice_out: "Citire cu voce",
       idle: "În repaus", moving: "În mișcare", arrived: "Am ajuns", obstacle: "Obstacol", error: "Eroare", stopped: "Oprit",
+      rolled: "Răsturnat", rolled_detail: "Pune robotul înapoi pe roți",
       stop: "STOP", map: "Harta muzeului", map_hint: "Atinge un exponat pentru detalii", exhibits: "Exponate",
       manual: "Control manual", pad_note: "Pas: 20 cm / 45°", reset_pose: "Robotul e la start: resetează poziția",
       sim_obstacle: "Simulează obstacol", rot_l: "Rotire stânga", rot_r: "Rotire dreapta", fwd: "Înainte", back: "Înapoi",
@@ -46,6 +47,7 @@
       online: "Connected", offline: "Disconnected", settings: "Settings", language: "Language", profile: "Visitor mode",
       p_standard: "Standard", p_vi: "Low vision", p_kids: "Kids", voice_out: "Read aloud",
       idle: "Idle", moving: "Moving", arrived: "Arrived", obstacle: "Obstacle", error: "Error", stopped: "Stopped",
+      rolled: "Tipped over", rolled_detail: "Put the robot back on its wheels",
       stop: "STOP", map: "Museum map", map_hint: "Tap an exhibit for details", exhibits: "Exhibits",
       manual: "Manual control", pad_note: "Step: 20 cm / 45°", reset_pose: "Robot is at start: reset position",
       sim_obstacle: "Simulate obstacle", rot_l: "Rotate left", rot_r: "Rotate right", fwd: "Forward", back: "Backward",
@@ -502,6 +504,13 @@
     const s = state.robot;
     const badge = $("#robot-badge"), text = $("#robot-status-text");
     if (!s) { badge.textContent = t("connecting"); text.textContent = ""; return; }
+    if (s.rolled_over) {                       // tilt switch: overrides everything else
+      badge.className = "badge error";
+      badge.textContent = t("rolled");
+      text.textContent = t("rolled_detail");
+      mapRefs.robot && mapRefs.robot.classList.add("alert");
+      return;
+    }
     let cls = "", label = t("idle"), detail = "";
     if (s.is_moving) {
       cls = "moving"; label = t("moving");
@@ -581,6 +590,22 @@
         state.myPlan = null;
         applyState(ev.state);
         return;
+      case "rollover": {                       // every phone: the robot tipped over
+        applyState(ev.state);
+        const text = local(ev.message);
+        toast(text, { warn: true, ms: 12000 });
+        addSystem("⚠ " + text, { warn: true });
+        if (state.profile === "visually_impaired") speak(text, { force: true });
+        return;
+      }
+      case "upright": {
+        applyState(ev.state);
+        const text = local(ev.message);
+        toast(text);
+        addSystem("✓ " + text);
+        if (state.profile === "visually_impaired") speak(text, { force: true });
+        return;
+      }
       case "pose_reset":
         state.trail = []; mapRefs.trail && mapRefs.trail.setAttribute("points", "");
         applyState(ev.state);
@@ -594,7 +619,10 @@
   async function robotCall(path, body, { okMsg } = {}) {
     try {
       const { ok, status, data } = await api(path, { method: "POST", body: body || {} });
-      if (status === 409) { toast((data && data.message && data.message[state.lang]) || t("busy"), { warn: true }); speak(t("busy")); return null; }
+      if (status === 409) {                    // busy, or tipped over (server says which)
+        const m = (data && data.message && data.message[state.lang]) || t("busy");
+        toast(m, { warn: true }); speak(m); return null;
+      }
       if (!ok) { toast(`⚠ ${(data && data.detail) || status}`, { warn: true }); return null; }
       if (data && data.plan) markMyPlan(data.plan);
       if (data && data.robot_state && !connected) applyState(data.robot_state);

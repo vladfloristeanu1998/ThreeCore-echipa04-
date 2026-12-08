@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 class MoveStatus(str, Enum):
     OK = "OK"
     OBSTACLE = "OBSTACLE"
+    ROLLOVER = "ROLLOVER"   # robot tipped over (tilt switch): motors stopped / move refused
     ERROR = "ERR"
 
 
@@ -62,6 +63,10 @@ class RobotClient(ABC):
 
     @abstractmethod
     async def status(self) -> dict[str, Any]: ...
+
+    async def distance(self) -> int | None:
+        """Ultrasonic reading in cm (-1 = nothing in range), None if the robot did not answer."""
+        return None
 
     async def aclose(self) -> None:  # pragma: no cover - default no-op
         return None
@@ -133,6 +138,10 @@ class Esp32RobotClient(RobotClient):
             raise RobotCommError("ESP32 reply is not a JSON object", maybe_executed=True)
 
         raw_status = str(data.get("status", "")).upper()
+        if raw_status == "ROLLOVER":
+            elapsed, source = self._elapsed(data, MoveStatus.OBSTACLE, segment, measured_ms)
+            return MoveResult(MoveStatus.ROLLOVER, str(data.get("executed", segment.action.value)), False,
+                              elapsed, source, detail="rolled_over")
         if raw_status == "OK":
             status = MoveStatus.OK
         elif raw_status == "OBSTACLE" or data.get("obstacle_detected") is True:
@@ -172,6 +181,15 @@ class Esp32RobotClient(RobotClient):
         except Exception as exc:  # noqa: BLE001
             return {"reachable": False, "url": self.active_url, "error": str(exc)}
 
+    async def distance(self) -> int | None:
+        """GET /distance: also proves that the ESP32 <-> Arduino link works."""
+        try:
+            resp = await self._request("GET", "/distance", read_timeout=self._cfg.stop_timeout_s)
+            data = resp.json()
+            return int(data["distance_cm"]) if resp.status_code == 200 else None
+        except Exception:  # noqa: BLE001
+            return None
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -187,11 +205,20 @@ class SimulatedRobotClient(RobotClient):
         self._rng = rng or random.Random()
         self._stop_event: asyncio.Event | None = None
         self._force_obstacle = False
+        self.rolled_over = False            # simulated tilt switch
+        self._rollover_hit = False
         self.history: list[Segment] = []   # handy for tests / debugging
 
     def trigger_obstacle(self) -> None:
         """Next (or current) FWD segment will report an obstacle."""
         self._force_obstacle = True
+
+    def set_rolled_over(self, rolled: bool) -> None:
+        """Simulate the tilt switch: tipping over stops a running move (like the Arduino)."""
+        if rolled and not self.rolled_over:
+            self._rollover_hit = True
+            self._event().set()
+        self.rolled_over = rolled
 
     def _event(self) -> asyncio.Event:
         if self._stop_event is None:
@@ -204,8 +231,11 @@ class SimulatedRobotClient(RobotClient):
             await self.stop()
             return MoveResult(MoveStatus.OK, "STOP", False, 0, "simulated")
 
+        if self.rolled_over:
+            return MoveResult(MoveStatus.ROLLOVER, segment.action.value, False, 0, "simulated", detail="rolled_over")
         stop_event = self._event()
         stop_event.clear()
+        self._rollover_hit = False
 
         obstacle = segment.action is Action.FWD and (
             self._force_obstacle or self._rng.random() < self._cfg.obstacle_probability
@@ -224,9 +254,12 @@ class SimulatedRobotClient(RobotClient):
                 return MoveResult(MoveStatus.OBSTACLE, segment.action.value, True, int(run_ms), "simulated")
             return MoveResult(MoveStatus.OK, segment.action.value, False, segment.duration_ms, "simulated")
 
-        # STOP arrived while moving.
+        # STOP (or a simulated roll-over) arrived while moving.
         wall_ms = (time.monotonic() - started) * 1000
         elapsed = int(min(run_ms, wall_ms / scale)) if scale > 0 else 0
+        if self._rollover_hit:
+            self._rollover_hit = False
+            return MoveResult(MoveStatus.ROLLOVER, segment.action.value, False, elapsed, "simulated", detail="rolled_over")
         return MoveResult(MoveStatus.OK, segment.action.value, False, elapsed, "simulated", detail="stopped")
 
     async def stop(self) -> bool:
@@ -234,4 +267,4 @@ class SimulatedRobotClient(RobotClient):
         return True
 
     async def status(self) -> dict[str, Any]:
-        return {"reachable": True, "url": "simulator", "device": {"mode": "simulated"}}
+        return {"reachable": True, "url": "simulator", "device": {"mode": "simulated", "rolled_over": self.rolled_over}}

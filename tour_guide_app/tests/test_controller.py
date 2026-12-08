@@ -124,3 +124,47 @@ def test_concurrent_claims_only_one_wins(cal, map_cfg, kb):
         await ctrl.wait_idle()
 
     asyncio.run(run())
+
+
+def test_rollover_mid_navigation_stops_and_blocks_moves(cal, map_cfg, kb):
+    from guide.controller import RobotRolledOverError
+
+    async def run():
+        ctrl, client, bus = make(cal, map_cfg, SimulationConfig(time_scale=0.1))
+        events = bus.subscribe()
+        ctrl.start_navigation(kb.get("ceramica_marginea"))    # FWD 2500 ms -> 250 ms at scale 0.1
+        await asyncio.sleep(0.1)
+        client.set_rolled_over(True)                           # tilt switch fires mid-move
+        await ctrl.wait_idle()
+        assert ctrl.rolled_over and ctrl.last_outcome == "rollover"
+        assert 10 < ctrl.pose.y < 90 and ctrl.pose.x == pytest.approx(0)   # stopped part-way, no strafe
+        types = []
+        while not events.empty():
+            types.append(events.get_nowait()["type"])
+        assert "rollover" in types
+        with pytest.raises(RobotRolledOverError):
+            ctrl.start_navigation(kb.get("spada_stefan"))
+        with pytest.raises(RobotRolledOverError):
+            ctrl.start_manual(Action.FWD, amount=10)
+        # put back on its wheels -> allowed again
+        client.set_rolled_over(False)
+        ctrl.set_rolled_over(False)
+        assert events.get_nowait()["type"] == "upright"
+        assert ctrl.start_manual(Action.FWD, amount=10) is not None
+        await ctrl.wait_idle()
+
+    asyncio.run(run())
+
+
+def test_set_rolled_over_publishes_only_on_change(cal, map_cfg, instant_sim):
+    async def run():
+        ctrl, _, bus = make(cal, map_cfg, instant_sim)
+        q = bus.subscribe()
+        ctrl.set_rolled_over(True); ctrl.set_rolled_over(True); ctrl.set_rolled_over(False); ctrl.set_rolled_over(False)
+        got = []
+        while not q.empty():
+            got.append(q.get_nowait())
+        assert [e["type"] for e in got] == ["rollover", "upright"]
+        assert "ro" in got[0]["message"] and got[0]["state"]["rolled_over"] is True
+
+    asyncio.run(run())

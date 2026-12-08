@@ -182,6 +182,10 @@ def build_system_prompt(kb: KnowledgeBase, ctx: DecisionContext, max_words: int)
         "asks for one, use robot_action NONE and say the robot is busy and they should wait a moment."
         if state.get("is_moving") else "The robot is idle and can move."
     )
+    if state.get("rolled_over"):
+        busy = ("The robot has TIPPED OVER (tilt sensor) and cannot move until someone puts it back on its "
+                "wheels: use robot_action NONE and, if the visitor asks for a movement, kindly ask them to "
+                "set the robot upright first.")
     museum = kb.muzeu.nume
     data = json.dumps(kb.llm_context(), ensure_ascii=False, indent=1)
 

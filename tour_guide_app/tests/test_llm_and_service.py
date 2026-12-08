@@ -176,3 +176,21 @@ def test_service_stop(kb, cal, map_cfg):
 
     res = asyncio.run(run())
     assert res["action_status"] == "stopped" and res["session_id"] == "abcdefgh123"
+
+
+def test_service_rejects_moves_while_rolled_over(kb, cal, map_cfg):
+    nav = GuideDecision(reply_text="Mergem!", target_exhibit_id="spada_stefan", robot_action=RobotAction.NAVIGATE)
+
+    async def run():
+        svc, ctrl = make_service(kb, cal, map_cfg, nav)
+        ctrl.set_rolled_over(True)
+        return await svc.chat(None, "du-mă la spadă", Profile.STANDARD, Language.EN)
+
+    res = asyncio.run(run())
+    assert res["action_status"] == "rejected_rollover" and "tipped over" in res["reply_text"]
+    assert res["robot_state"]["rolled_over"] is True
+
+
+def test_prompt_mentions_rollover(kb):
+    p = build_system_prompt(kb, ctx("x", state={**IDLE, "rolled_over": True}), 120)
+    assert "TIPPED OVER" in p

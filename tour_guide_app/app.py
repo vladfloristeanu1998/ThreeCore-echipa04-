@@ -47,7 +47,8 @@ def _env_float(name: str, default: float) -> float:
 # =============================================================================
 # CONFIGURATION — edit here (values can also be overridden from .env)
 # =============================================================================
-SIMULATE_ROBOT = _env_bool("SIMULATE_ROBOT", True)   # True = no hardware needed
+# False = drive the real robot through the ESP32 (default); True = virtual robot, no hardware
+SIMULATE_ROBOT = _env_bool("SIMULATE_ROBOT", False)
 
 # --- Dead-reckoning calibration (measure on the demo floor at SPEED_PWM!) -----
 # PLACEHOLDER VALUES: drive e.g. 2000 ms with POST /api/robot/manual
@@ -82,6 +83,7 @@ SIM_TIME_SCALE = _env_float("SIM_TIME_SCALE", 1.0)            # 0.5 = twice as f
 SIM_OBSTACLE_PROBABILITY = _env_float("SIM_OBSTACLE_PROBABILITY", 0.0)
 
 GESTURES_ENABLED = _env_bool("GESTURES_ENABLED", True)
+ROBOT_POLL_S = _env_float("ROBOT_POLL_S", 1.0)   # how often the robot's status (e.g. tipped over) is read
 DATA_PATH = BASE_DIR / "data" / "patrimoniu.json"
 STATIC_DIR = BASE_DIR / "static"
 CERT_DIR = BASE_DIR / "certs"     # git-ignored: contains a private key
@@ -153,6 +155,7 @@ class Runtime:
         self.brain = ResilientBrain(primary, OfflineBrain(self.kb))
         self.sessions = SessionStore(cfg.llm.max_history_turns, cfg.session_ttl_s, cfg.max_sessions)
         self.service = TourGuideService(self.kb, self.controller, self.brain, self.sessions)
+        self.robot_link = "checking"
 
     async def aclose(self) -> None:
         await self.controller.shutdown()
@@ -168,6 +171,58 @@ async def _prune_sessions_forever(rt: Runtime) -> None:
             log.info("Pruned %d idle sessions", removed)
 
 
+async def _check_robot_link(rt: Runtime) -> None:
+    """At startup, say clearly whether the real robot (ESP32 + Arduino) answers."""
+    if rt.cfg.simulate_robot:
+        log.warning("SIMULATE_ROBOT is on: the real robot will NOT move (set SIMULATE_ROBOT=0 in .env)")
+        rt.robot_link = "simulator"
+        return
+    status = await rt.robot.status()
+    device = status.get("device") if isinstance(status.get("device"), dict) else {}
+    if not status.get("reachable"):
+        rt.robot_link = "esp32_unreachable"
+        log.warning("ESP32 NOT reachable at %s (%s). Is it powered and on the same hotspot? "
+                    "If .local names don't resolve, add its IP to ESP32_URLS in .env.",
+                    ", ".join(rt.cfg.esp32.base_urls), status.get("error", "no answer"))
+    elif device.get("arduino_last_seen_ms", -1) == -1 and await rt.robot.distance() is None:
+        rt.robot_link = "arduino_silent"
+        log.warning("ESP32 OK at %s, but it has not heard from the Arduino yet: check the UART wires "
+                    "(GPIO17->A2, A3->divider->GPIO16), common GND and that the Arduino is powered.",
+                    status.get("url"))
+    else:
+        rt.robot_link = "ok"
+        log.info("Robot link OK: ESP32 at %s (%s), Arduino answering", status.get("url"), device.get("ip"))
+
+
+async def _monitor_robot(rt: Runtime) -> None:
+    """Startup link check, then poll the robot's status every ROBOT_POLL_S.
+
+    The ESP32 cannot push to the laptop (it does not know its address and a push would block its
+    loop), so the laptop asks: GET /status -> "rolled_over" comes from the Arduino's tilt switch.
+    Changes are pushed to every phone as "rollover" / "upright" events.
+    """
+    await _check_robot_link(rt)
+    was_reachable = rt.robot_link != "esp32_unreachable"
+    while True:
+        await asyncio.sleep(ROBOT_POLL_S)
+        try:
+            status = await rt.robot.status()
+        except Exception as exc:  # noqa: BLE001 - never let the monitor die
+            log.warning("Robot status poll failed: %s", exc)
+            continue
+        reachable = bool(status.get("reachable"))
+        if reachable != was_reachable and not rt.cfg.simulate_robot:
+            rt.robot_link = "ok" if reachable else "esp32_unreachable"
+            log.log(logging.INFO if reachable else logging.WARNING,
+                    "Robot link %s", "restored" if reachable else "LOST (ESP32 not answering)")
+        was_reachable = reachable
+        device = status.get("device")
+        if reachable and isinstance(device, dict) and isinstance(device.get("rolled_over"), bool):
+            if device["rolled_over"] != rt.controller.rolled_over:
+                log.warning("Robot %s", "TIPPED OVER" if device["rolled_over"] else "back on its wheels")
+            rt.controller.set_rolled_over(device["rolled_over"])
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     rt = Runtime(build_config())
@@ -175,10 +230,12 @@ async def lifespan(app: FastAPI):
     pruner = asyncio.create_task(_prune_sessions_forever(rt))
     log.info("Robot transport: %s | LLM: %s | map %gx%g cm",
              rt.robot.name, rt.cfg.llm.model if rt.brain.primary else "offline", MAP_WIDTH_CM, MAP_HEIGHT_CM)
+    checker = asyncio.create_task(_monitor_robot(rt))
     try:
         yield
     finally:
         pruner.cancel()
+        checker.cancel()
         await rt.aclose()  # also sends STOP to the robot if it is moving
 
 
@@ -193,9 +250,11 @@ def rt_of(request: Request) -> Runtime:
 
 
 def busy_response(rt: Runtime) -> JSONResponse:
+    rolled = rt.controller.rolled_over
     return JSONResponse(
         status_code=409,
-        content={"code": "ROBOT_BUSY", "message": both("busy"), "robot_state": rt.controller.snapshot()},
+        content={"code": "ROBOT_ROLLED_OVER" if rolled else "ROBOT_BUSY",
+                 "message": both("rollover" if rolled else "busy"), "robot_state": rt.controller.snapshot()},
     )
 
 
@@ -226,6 +285,10 @@ class ManualMoveRequest(BaseModel):
     amount: float | None = Field(default=None, gt=0, le=500, description="cm (FWD/BACK/LEFT/RIGHT) or degrees (ROT_*)")
     duration_ms: int | None = Field(default=None, ge=100, le=60_000, description="raw duration, for calibration")
     speed: int | None = Field(default=None, ge=0, le=255)
+
+
+class RolloverRequest(BaseModel):
+    rolled_over: bool = True
 
 
 class PoseRequest(BaseModel):
@@ -287,6 +350,7 @@ async def health(request: Request) -> dict[str, Any]:
     return {
         "ok": True,
         "simulate_robot": rt.cfg.simulate_robot,
+        "robot_link": rt.robot_link,     # ok | esp32_unreachable | arduino_silent | simulator | checking
         "llm": rt.cfg.llm.model if rt.brain.primary else "offline",
         "llm_last_source": rt.brain.last_source,
         "llm_last_error": rt.brain.last_error,
@@ -430,6 +494,16 @@ async def reset_pose(body: PoseRequest, request: Request) -> Any:
 async def device_status(request: Request) -> dict[str, Any]:
     """Proxy of ESP32 GET /status (or simulator info)."""
     return await rt_of(request).robot.status()
+
+
+@app.post("/api/sim/rollover")
+async def sim_rollover(body: RolloverRequest, request: Request) -> dict[str, Any]:
+    """Simulation only: tip the virtual robot over / put it back (the monitor reports it)."""
+    rt = rt_of(request)
+    if not isinstance(rt.robot, SimulatedRobotClient):
+        raise HTTPException(400, "Only available with SIMULATE_ROBOT = True")
+    rt.robot.set_rolled_over(body.rolled_over)
+    return {"rolled_over": body.rolled_over}
 
 
 @app.post("/api/sim/obstacle")

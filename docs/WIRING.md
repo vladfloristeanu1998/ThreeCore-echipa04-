@@ -10,6 +10,7 @@
 | HC-SR04 **ECHO** | Arduino **D3** | |
 | HC-SR04 **VCC / GND** | shield **5V / GND** | |
 | Buzzer (passive) **+** | Arduino **D8** | driven with `tone()`; **−** to GND |
+| Tilt switch (4-pin rolling ball) | one leg → Arduino **D6**, one leg → **GND** | internal pull-up; if `TILT` never changes, the two legs are connected inside the switch → use the other pair |
 | ESP32 **GND** | Arduino **GND** | **common ground is mandatory** |
 | ESP32 USB | power bank | separate supply: motor current spikes would reset the ESP32 |
 | Motor battery | shield DC jack / VIN | |
@@ -30,6 +31,7 @@ PCA9685 channels: M1 = PWM8/9, M2 = PWM10/11, M3 = PWM14/15, M4 = PWM12/13.
                                D2 ──► HC-SR04 TRIG
                                D3 ◄── HC-SR04 ECHO
                                D8 ──► buzzer
+                               D6 ◄── tilt switch ── GND
 ```
 
 ## Flash the Arduino Uno (`arduino_uno/arduino_uno.ino`)
@@ -46,6 +48,9 @@ PCA9685 channels: M1 = PWM8/9, M2 = PWM10/11, M3 = PWM14/15, M4 = PWM12/13.
    wheels, not the motors).
 5. `DIST` prints the ultrasonic distance; put your hand at 10 cm and check it. `BEEP` tests the buzzer.
 6. `APPROACH,120,6000,15` in front of a box: the robot stops 15 cm from it.
+7. `TILT` shows the tilt switch: `upright` while the robot stands normally; tip it over and
+   type `TILT` again → `tilted`. The firmware learns which level means "upright" at power-up,
+   so **switch the robot on while it stands on its wheels**.
 
 ## Flash the ESP32 (`esp32_bridge/esp32_bridge.ino`)
 
@@ -84,7 +89,9 @@ readings while driving cause no stall). When that happens:
 
 Known limit: a person standing perfectly still in the robot's path, that the robot approaches
 from far away, looks like a wall → the robot stops quietly instead of beeping.
-`elapsed_ms` is always the time the motors really ran, so the laptop's position stays right.
+`elapsed_ms` is full-speed-equivalent motor time: pauses are excluded and the slower gentle start
+is compensated (the robot drives a few ms longer instead), so a 40 cm move really covers 40 cm
+and the laptop's map stays right (verified end-to-end in simulation: within 0.3 cm).
 STOP works while waiting. All values are `#define`s at the top of `arduino_uno.ino`
 (`OBSTACLE_CM`, `OBSTACLE_CLEAR_CM`, `WAIT_BEFORE_BUZZ_MS`, `BLOCKED_GIVE_UP_MS`, `STATIC_*`).
 Debug: type `SONAR` in the Arduino Serial Monitor to print every reading. Without the Serial
@@ -111,7 +118,7 @@ response {"status": "OK", "executed": "APPROACH", "obstacle_detected": false,
 
 `GET /distance` → `{"status": "OK", "distance_cm": 42}` (−1 = nothing within ~2 m).
 
-`GET /status` now also has `blocked`, `buzzer`, `pauses`, `last_pause_cm`, `walls`,
+`GET /status` now also has `rolled_over`, `rollovers`, `blocked`, `buzzer`, `pauses`, `last_pause_cm`, `walls`,
 `last_distance_cm`, `last_distance_age_ms`.
 
 **Using it for position correction (laptop side, to do in `tour_guide_app`):** after
@@ -121,6 +128,25 @@ robot position can be *set* (not estimated) — e.g. facing +Y: `y_sensor = y_st
 (subtract the sensor-to-robot-centre offset). Note for the map: while the robot waits for an
 obstacle, the laptop's interpolated marker keeps moving until the reply arrives, then snaps to
 the correct position; `GET /status` → `blocked` can be used to freeze it and show a message.
+
+## Roll-over detection (tilt switch)
+
+The Arduino samples the tilt switch every 10 ms. Short contacts from rattling while driving are
+ignored; tilted for ~0.6 s = **tipped over**:
+* the motors stop at once (a running move ends with `ACK:ROLLOVER,<elapsed>`) and every movement
+  command is refused (`ACK:ROLLOVER,0`) — STOP still works;
+* the buzzer sounds a **two-tone siren** (2500/1500 Hz, every 150 ms — different from the obstacle
+  beeps) until the robot is back on its wheels; **STOP silences it** (from the website, the laptop
+  or the Serial Monitor). Settings: `ROLLOVER_ALARM`, `ROLLOVER_HZ_*`, `STOP_MUTES_ALARM`;
+* the ESP32 is told (`EVT:ROLLOVER,1`, repeated every 2 s while tipped over) and shows
+  `"rolled_over": true` in `GET /status`; `/move` / `/approach` answer `"status":"ROLLOVER"`;
+* the laptop app reads `/status` every second (`ROBOT_POLL_S`) and pushes a `rollover` event to
+  every phone: red "Răsturnat / Tipped over" badge + warning; moves are refused with HTTP 409
+  `ROBOT_ROLLED_OVER`, and the guide tells visitors to put the robot back on its wheels.
+
+Upright again for 1.5 s without interruption → `EVT:ROLLOVER,0` → phones show "back on its
+wheels", moves allowed again. (The ESP32 cannot push to the laptop: it does not know its address
+and a blocking push would delay STOP — so the laptop polls; the delay is ≤ 1 s.)
 
 ## Protocol summary
 
@@ -133,6 +159,7 @@ the correct position; `GET /status` → `blocked` can be used to freeze it and s
   `ACK:OK,2150,15\n` / `ACK:TIMEOUT,1500,-1\n` (APPROACH), `ACK:ERR\n`, `DIST:42\n`,
   `EVT:PAUSED,12\n` / `EVT:BUZZER\n` / `EVT:RESUMED\n` (waiting for an obstacle),
   `EVT:WALL,16\n` (right before `ACK:OBSTACLE` when it stopped at a wall/stand),
+  `EVT:ROLLOVER,1\n` / `EVT:ROLLOVER,0\n` and `ACK:ROLLOVER,<elapsed>\n` (tilt switch),
   and `BOOT\n` after a reset.
   STOP during a move produces exactly one `ACK:OK,<elapsed>` that closes the move.
 * Safety: every move ends by itself after `duration_ms` of motor time; FWD pauses within

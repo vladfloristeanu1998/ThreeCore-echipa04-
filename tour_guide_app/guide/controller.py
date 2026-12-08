@@ -46,6 +46,10 @@ class RobotBusyError(Exception):
     """Another movement plan is already running."""
 
 
+class RobotRolledOverError(RobotBusyError):
+    """The robot is tipped over (tilt switch): no movement until it is back on its wheels."""
+
+
 class Gesture(str, Enum):
     NONE = "NONE"
     NOD = "NOD"        # small rotate right/left, "yes"
@@ -62,6 +66,7 @@ _GESTURES: dict[Gesture, list[tuple[Action, float]]] = {
 class Outcome(str, Enum):
     COMPLETED = "completed"
     OBSTACLE = "obstacle"
+    ROLLOVER = "rollover"
     STOPPED = "stopped"
     ERROR = "error"
 
@@ -114,6 +119,7 @@ class RobotController:
         self.last_error: str | None = None
         self._stop_requested = False
         self._tasks: set[asyncio.Task] = set()
+        self.rolled_over = False            # from the tilt switch (robot tipped over)
 
     # ------------------------------------------------------------------ state
     def snapshot(self) -> dict[str, Any]:
@@ -128,6 +134,7 @@ class RobotController:
             "pose_confident": self.pose_confident,
             "in_bounds": 0 <= p.x <= self.map.width_cm and 0 <= p.y <= self.map.height_cm,
             "last_error": self.last_error,
+            "rolled_over": self.rolled_over,
             "transport": self.client.name,
         }
 
@@ -137,6 +144,8 @@ class RobotController:
     # ------------------------------------------------------------ the lock
     def _claim(self, kind: str, target_exhibit_id: str | None = None) -> None:
         with self._claim_lock:
+            if self.rolled_over:
+                raise RobotRolledOverError("rolled_over")
             if self.is_moving:
                 raise RobotBusyError(self.current_kind or "moving")
             self.is_moving = True
@@ -155,8 +164,10 @@ class RobotController:
     def start_navigation(self, exhibit: Exhibit) -> PlanInfo | None:
         """Start driving to an exhibit. Returns None if already there.
 
-        Raises RobotBusyError if another plan is running.
+        Raises RobotBusyError if another plan is running (RobotRolledOverError if tipped over).
         """
+        if self.rolled_over:
+            raise RobotRolledOverError("rolled_over")
         if self.is_moving:
             raise RobotBusyError(self.current_kind or "moving")
         segments = plan_route(self.pose, exhibit.coords_cm.x, exhibit.coords_cm.y, self.cal)
@@ -200,6 +211,17 @@ class RobotController:
         ok = await self.client.stop()
         self._publish("stop_requested", ok=ok, message=both("stopped"))
         return ok
+
+    def set_rolled_over(self, rolled: bool) -> None:
+        """Roll-over state from the robot (tilt switch). Tells every phone when it changes."""
+        if rolled == self.rolled_over:
+            return
+        self.rolled_over = rolled
+        if rolled:
+            self._stop_requested = True      # a running plan must not continue with its next segment
+            self._publish("rollover", message=both("rollover"))
+        else:
+            self._publish("upright", message=both("upright"))
 
     def reset_pose(self, pose: Pose | None = None) -> None:
         """Re-sync dead reckoning after the robot is physically placed at a known spot."""
@@ -266,6 +288,9 @@ class RobotController:
                 self._publish("arrived", **extra)
             elif outcome is Outcome.OBSTACLE:
                 self._publish("obstacle", message=both("obstacle"), **extra)
+            elif outcome is Outcome.ROLLOVER:
+                self.set_rolled_over(True)
+                self._publish("plan_finished", **extra)
             elif outcome is Outcome.ERROR:
                 self._publish("error", message=both("error"), error=self.last_error, **extra)
             else:
@@ -302,6 +327,8 @@ class RobotController:
             return Outcome.ERROR
         if result.status is MoveStatus.OBSTACLE:
             return Outcome.OBSTACLE
+        if result.status is MoveStatus.ROLLOVER:
+            return Outcome.ROLLOVER
         return Outcome.COMPLETED
 
     async def _progress_ticker(self, start_pose: Pose, segment: Segment) -> None:
